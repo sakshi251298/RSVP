@@ -15,6 +15,13 @@
       "when": 1795068370172,
       "tag": "0001_link_token_plaintext",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795069000000,
+      "tag": "0002_derive_link_tokens",
+      "breakpoints": true
     }
   ]
 }

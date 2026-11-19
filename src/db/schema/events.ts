@@ -40,21 +40,19 @@ export const events = pgTable(
     // uniqueness constraint guards.
     generalLinkTokenHash: text("general_link_token_hash"),
     /**
-     * The plaintext of the same token.
+     * Which generation of the general link is current.
      *
-     * KAN-2 planned to store the hash alone. That cannot work here: the host has
-     * to copy this link repeatedly to post it (user story 49), and the email
-     * fan-out has to embed it in a message, so the plaintext must still be
-     * recoverable after the request that created it. Hash-only would force a
-     * rotation on every copy, silently killing links already in circulation.
-     *
-     * Hashing a password protects a secret the person reuses elsewhere. This is
-     * a capability URL: anyone who can read this column has already read the
-     * guest list the token guards, so hashing it buys nothing. Lookups still go
-     * through `general_link_token_hash`, so the unique index keeps doing its job
-     * and no query scans plaintext.
+     * The token itself is never stored. The host still has to copy this link
+     * repeatedly to post it (user story 49) and the email fan-out has to embed
+     * it, so it must be recoverable after the request that created it — but
+     * plaintext at rest hands a database leak a working link into every event.
+     * It is instead derived on demand from ("event-general", id, version) under
+     * TOKEN_SECRET; see `lib/tokens`. Bumping this column and rewriting the hash
+     * rotates the link and kills the old one.
      */
-    generalLinkToken: text("general_link_token"),
+    generalLinkTokenVersion: integer("general_link_token_version")
+      .notNull()
+      .default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

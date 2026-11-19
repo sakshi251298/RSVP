@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { events, EVENT_STATUSES } from "@/db/schema";
-import { generateToken, hashToken } from "@/lib/tokens";
+import { deriveToken, hashToken } from "@/lib/tokens";
 
 /**
  * The event record — deliberately thin.
@@ -69,11 +70,22 @@ export type Found<T> = { ok: true; value: T } | { ok: false; reason: "NOT_FOUND"
 
 const missing = { ok: false as const, reason: "NOT_FOUND" as const };
 
+/**
+ * The event's general link, recomputed from the row every time it is read. The
+ * host sees the same link on every read, and nothing usable sits in the
+ * database. Null when the event has no general link at all, which the hash
+ * column (nullable) is the record of.
+ */
+export function generalLinkTokenFor(event: EventRow): string | null {
+  if (event.generalLinkTokenHash === null) return null;
+  return deriveToken("event-general", event.id, event.generalLinkTokenVersion);
+}
+
 export function toEventView(event: EventRow): EventView {
   return {
     id: event.id,
     hostId: event.hostId,
-    generalLinkToken: event.generalLinkToken,
+    generalLinkToken: generalLinkTokenFor(event),
     title: event.title,
     description: event.description,
     location: event.location,
@@ -121,13 +133,19 @@ export async function createEvent(
   hostId: string,
   input: EventInput,
 ): Promise<EventView> {
-  const generalLinkToken = generateToken();
+  // The id is minted here rather than by the database default because the token
+  // is derived from it: we need the id before the row exists to compute the hash
+  // the row is inserted with. Postgres' gen_random_uuid() and node's randomUUID()
+  // are both UUIDv4 — same column, same shape, same uniqueness.
+  const id = randomUUID();
+  const generalLinkToken = deriveToken("event-general", id, 1);
 
   const [event] = await getDb()
     .insert(events)
     .values({
+      id,
       hostId,
-      generalLinkToken,
+      generalLinkTokenVersion: 1,
       generalLinkTokenHash: hashToken(generalLinkToken),
       title: input.title,
       description: input.description ?? null,
