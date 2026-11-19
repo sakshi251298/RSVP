@@ -26,8 +26,12 @@ export const invitations = pgTable(
     familyId: uuid("family_id")
       .notNull()
       .references(() => families.id, { onDelete: "cascade" }),
-    // SHA-256 of the household's view link token.
+    // SHA-256 of the household's view link token — the lookup key.
     tokenHash: text("token_hash").notNull(),
+    // The plaintext of the same token. See the note on events.general_link_token
+    // for why a capability link is stored recoverably and looked up by hash: the
+    // host re-copies this link and the email fan-out embeds it.
+    token: text("token"),
     source: text("source", { enum: INVITATION_SOURCES })
       .notNull()
       .default("HOST"),
