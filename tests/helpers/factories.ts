@@ -1,5 +1,12 @@
 import { getDb } from "@/db/client";
-import { users, sessions, families, events, invitations } from "@/db/schema";
+import {
+  users,
+  sessions,
+  families,
+  events,
+  invitations,
+  rsvpTokens,
+} from "@/db/schema";
 import { generateToken, hashToken } from "@/lib/tokens";
 
 /**
@@ -69,10 +76,15 @@ export async function createEvent(
   hostId: string,
   overrides: Partial<typeof events.$inferInsert> = {},
 ) {
+  const generalLink = overrides.generalLinkToken ?? generateToken();
   const [event] = await getDb()
     .insert(events)
     .values({
       hostId,
+      // Factory rows look like API-made rows: an event always has its general
+      // shareable link, so a test can exercise that path without the host API.
+      generalLinkToken: generalLink,
+      generalLinkTokenHash: hashToken(generalLink),
       title: overrides.title ?? `Event ${unique()}`,
       timezone: overrides.timezone ?? "America/Chicago",
       status: overrides.status ?? "PUBLISHED",
@@ -96,9 +108,23 @@ export async function createInvitation(
     .values({
       eventId,
       familyId,
+      token,
       tokenHash: hashToken(token),
       source: overrides.source ?? "HOST",
+      lastSentAt: new Date(),
     })
     .returning();
-  return { invitation, token };
+
+  // The real invite path issues a response token with the invitation, so the
+  // factory does too: `token` admits the bearer to view, `responseToken`
+  // authorizes the owner's answer. A test that conflates them would pass here
+  // and fail against the API.
+  const responseToken = generateToken();
+  await getDb().insert(rsvpTokens).values({
+    invitationId: invitation.id,
+    token: responseToken,
+    tokenHash: hashToken(responseToken),
+  });
+
+  return { invitation, token, responseToken };
 }
