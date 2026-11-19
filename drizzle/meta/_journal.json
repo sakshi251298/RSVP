@@ -22,6 +22,13 @@
       "when": 1795069000000,
       "tag": "0002_derive_link_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795070165548,
+      "tag": "0003_attendee_position",
+      "breakpoints": true
     }
   ]
 }

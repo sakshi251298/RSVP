@@ -1,0 +1,1 @@
+ALTER TABLE "rsvp_attendees" ADD COLUMN "position" integer DEFAULT 0 NOT NULL;

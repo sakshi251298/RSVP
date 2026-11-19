@@ -1,0 +1,280 @@
+import { randomUUID } from "node:crypto";
+import { and, asc, eq, isNull } from "drizzle-orm";
+import { getDb } from "@/db/client";
+import {
+  events,
+  families,
+  familyMembers,
+  invitations,
+  rsvpAttendees,
+  rsvps,
+  rsvpTokens,
+} from "@/db/schema";
+import { deriveToken, hashToken } from "@/lib/tokens";
+
+/**
+ * The guest's side of the door: everything reachable with a link and no
+ * account.
+ *
+ * A guest can arrive holding either of the two link kinds, and this module is
+ * the single place that tells them apart:
+ *
+ *   - an **invitation token**, held by every member of an invited household.
+ *     It admits the bearer to *view* the event. It is not the credential that
+ *     authorizes an answer — `rsvp_tokens` is, and it goes to the household's
+ *     owner alone. Nothing here ever hands an invitation-token bearer the
+ *     household's response token; KAN-6 locks down the submit side.
+ *   - the **event's general link**, posted publicly, held by nobody in
+ *     particular. It belongs to no household, so a guest arriving on it gets an
+ *     ad-hoc one created for them on submission.
+ *
+ * Both resolve to the same shape so the page and the endpoint behind it do not
+ * each have to know the difference.
+ */
+
+export type EventRow = typeof events.$inferSelect;
+export type InvitationRow = typeof invitations.$inferSelect;
+
+export type ResolvedPublicToken =
+  | {
+      kind: "INVITATION";
+      event: EventRow;
+      invitation: InvitationRow;
+      familyId: string;
+      familyName: string;
+    }
+  | { kind: "GENERAL_LINK"; event: EventRow };
+
+/**
+ * A token to the thing it opens, or null.
+ *
+ * The lookup is by hash in both cases — the token itself is never stored. A
+ * revoked invitation and a soft-deleted event both resolve to null, so a dead
+ * link is indistinguishable from a wrong one, which is what a guessing
+ * attacker should see.
+ */
+export async function resolvePublicToken(
+  token: string,
+): Promise<ResolvedPublicToken | null> {
+  if (!token) return null;
+  const tokenHash = hashToken(token);
+  const db = getDb();
+
+  const [invited] = await db
+    .select({ invitation: invitations, event: events, familyName: families.name })
+    .from(invitations)
+    .innerJoin(events, eq(events.id, invitations.eventId))
+    .innerJoin(families, eq(families.id, invitations.familyId))
+    .where(
+      and(
+        eq(invitations.tokenHash, tokenHash),
+        isNull(invitations.revokedAt),
+        isNull(events.deletedAt),
+      ),
+    )
+    .limit(1);
+
+  if (invited) {
+    return {
+      kind: "INVITATION",
+      event: invited.event,
+      invitation: invited.invitation,
+      familyId: invited.invitation.familyId,
+      familyName: invited.familyName,
+    };
+  }
+
+  const [general] = await db
+    .select()
+    .from(events)
+    .where(
+      and(eq(events.generalLinkTokenHash, tokenHash), isNull(events.deletedAt)),
+    )
+    .limit(1);
+
+  return general ? { kind: "GENERAL_LINK", event: general } : null;
+}
+
+export interface PublicEventView {
+  title: string;
+  description: string | null;
+  location: string | null;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  timezone: string;
+  rsvpDeadline: Date | null;
+  maxPartySize: number | null;
+  status: EventRow["status"];
+}
+
+export interface PublicInvitationView {
+  tokenKind: ResolvedPublicToken["kind"];
+  event: PublicEventView;
+  /** The household this link belongs to, when it belongs to one. */
+  householdName: string | null;
+  /**
+   * The household's members, so the form can pre-fill the names the guest
+   * would otherwise retype. Empty for a general-link arrival, which has no
+   * household yet.
+   */
+  householdMembers: string[];
+  /** The answer already on file, so a returning guest sees it rather than a blank form. */
+  currentResponse: {
+    status: (typeof rsvps.$inferSelect)["status"];
+    partySize: number | null;
+    message: string | null;
+    attendeeNames: string[];
+    updatedAt: Date;
+  } | null;
+}
+
+function toPublicEventView(event: EventRow): PublicEventView {
+  return {
+    title: event.title,
+    description: event.description,
+    location: event.location,
+    startsAt: event.startsAt,
+    endsAt: event.endsAt,
+    timezone: event.timezone,
+    rsvpDeadline: event.rsvpDeadline,
+    maxPartySize: event.maxPartySize,
+    status: event.status,
+  };
+}
+
+/**
+ * What the invitation page renders.
+ *
+ * Deliberately narrow: the host's identity, the guest list, other households'
+ * answers and every token but the one the caller already holds stay out of it.
+ * A public page is read by whoever has the link, including whoever it was
+ * forwarded to.
+ */
+export async function publicInvitation(
+  token: string,
+): Promise<PublicInvitationView | null> {
+  const resolved = await resolvePublicToken(token);
+  if (!resolved) return null;
+
+  if (resolved.kind === "GENERAL_LINK") {
+    return {
+      tokenKind: "GENERAL_LINK",
+      event: toPublicEventView(resolved.event),
+      householdName: null,
+      householdMembers: [],
+      currentResponse: null,
+    };
+  }
+
+  const db = getDb();
+
+  const members = await db
+    .select({ name: familyMembers.name })
+    .from(familyMembers)
+    .where(
+      and(
+        eq(familyMembers.familyId, resolved.familyId),
+        eq(familyMembers.isActive, true),
+      ),
+    )
+    .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id));
+
+  const [existing] = await db
+    .select()
+    .from(rsvps)
+    .where(
+      and(
+        eq(rsvps.eventId, resolved.event.id),
+        eq(rsvps.familyId, resolved.familyId),
+      ),
+    )
+    .limit(1);
+
+  let attendeeNames: string[] = [];
+  if (existing) {
+    const rows = await db
+      .select({ name: rsvpAttendees.name })
+      .from(rsvpAttendees)
+      .where(eq(rsvpAttendees.rsvpId, existing.id))
+      .orderBy(asc(rsvpAttendees.position), asc(rsvpAttendees.id));
+    attendeeNames = rows.map((r) => r.name);
+  }
+
+  return {
+    tokenKind: "INVITATION",
+    event: toPublicEventView(resolved.event),
+    householdName: resolved.familyName,
+    householdMembers: members.map((m) => m.name),
+    currentResponse: existing
+      ? {
+          status: existing.status,
+          partySize: existing.partySize,
+          message: existing.message,
+          attendeeNames,
+          updatedAt: existing.updatedAt,
+        }
+      : null,
+  };
+}
+
+export interface AdHocHousehold {
+  invitation: InvitationRow;
+  /**
+   * The response credential for this household. An ad-hoc household has no
+   * registered owner, so the person who submitted is its owner by construction
+   * and this is theirs — the same rule as an invited household, with a
+   * different subject.
+   */
+  responseToken: string;
+}
+
+/**
+ * The household nobody vouched for.
+ *
+ * A general-link guest has no family, and leaving `family_id` NULL would
+ * defeat UNIQUE(event_id, family_id) outright: Postgres treats NULLs as
+ * distinct, so a nullable column would permit unlimited duplicate answers from
+ * exactly the guests whose identity nobody has confirmed. Giving them a real
+ * (ad-hoc) household row means one constraint covers everyone, with no special
+ * case in the write path.
+ *
+ * Created only once the answer has already passed validation, so a refused
+ * submission leaves no empty household behind.
+ */
+export async function createAdHocHousehold(
+  eventId: string,
+  householdName: string,
+): Promise<AdHocHousehold> {
+  return getDb().transaction(async (tx) => {
+    const [family] = await tx
+      .insert(families)
+      .values({ ownerId: null, name: householdName, isAdHoc: true })
+      .returning();
+
+    // Ids are minted here so the tokens can be derived from them before the
+    // rows exist — the same pattern `services/invitations` uses.
+    const invitationId = randomUUID();
+    const [invitation] = await tx
+      .insert(invitations)
+      .values({
+        id: invitationId,
+        eventId,
+        familyId: family.id,
+        tokenVersion: 1,
+        tokenHash: hashToken(deriveToken("invitation", invitationId, 1)),
+        source: "GENERAL_LINK",
+      })
+      .returning();
+
+    const responseTokenId = randomUUID();
+    const responseToken = deriveToken("rsvp", responseTokenId, 1);
+    await tx.insert(rsvpTokens).values({
+      id: responseTokenId,
+      invitationId: invitation.id,
+      tokenVersion: 1,
+      tokenHash: hashToken(responseToken),
+    });
+
+    return { invitation, responseToken };
+  });
+}

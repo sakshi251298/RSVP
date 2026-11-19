@@ -10,11 +10,17 @@ const bodySchema = z.object({
   partySize: z.number().int().min(0).nullish(),
   message: z.string().max(2000).nullish(),
   attendeeNames: z.array(z.string().min(1).max(200)).max(100).optional(),
+  householdName: z.string().min(1).max(200).nullish(),
 });
 
 /**
  * Thin by design: parse, call the service, map the result to a response. The
  * rules live in `services/` and `domain/`, never here.
+ *
+ * One endpoint serves both link kinds. A guest holding a household invitation
+ * link and a guest holding the event's general link arrive at the same place
+ * and should not have to know which they were given; the service tells them
+ * apart and gives the second an ad-hoc household.
  *
  * `ctx.params` is a Promise — Next 15 passes dynamic segments asynchronously, and
  * the test harness passes the same shape.
@@ -47,7 +53,17 @@ export async function POST(
     new Date(),
   );
 
-  if (!result.ok) return notFound("Invitation");
+  if (!result.ok) {
+    if (result.reason === "INVITATION_NOT_FOUND") return notFound("Invitation");
+    /**
+     * Every broken rule is a 422 carrying its own code. A closed or cancelled
+     * event is arguably a 409, but the guest's situation is identical in all of
+     * these cases — the answer was understood and refused — and one status with
+     * a precise code is easier for the page to render than a split the guest
+     * cannot see.
+     */
+    return error(422, result.reason, result.message);
+  }
 
   return json({
     id: result.rsvp.id,
@@ -55,6 +71,7 @@ export async function POST(
     partySize: result.rsvp.partySize,
     message: result.rsvp.message,
     attendees: result.attendees,
+    responseToken: result.responseToken,
     updatedAt: result.rsvp.updatedAt,
   });
 }
