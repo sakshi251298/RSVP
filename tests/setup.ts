@@ -2,6 +2,7 @@ import { inject, beforeEach, afterAll } from "vitest";
 import { closeDb } from "@/db/client";
 import { setEmailSender } from "@/email";
 import { FakeEmailSender } from "@/email/fake";
+import { resetRateLimits } from "@/lib/rate-limit";
 import { resetDb } from "./helpers/reset-db";
 
 /**
@@ -21,8 +22,9 @@ beforeEach(async () => {
   await resetDb();
   outbox = new FakeEmailSender();
   setEmailSender(outbox);
-  // A later ticket adds resetRateLimits() here. Both are in-memory singletons
-  // that must not leak between tests.
+  // The limiter's counters are process-global, so one test's traffic would
+  // otherwise throttle the next.
+  resetRateLimits();
 });
 
 afterAll(async () => {

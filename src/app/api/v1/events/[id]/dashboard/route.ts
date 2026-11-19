@@ -1,4 +1,4 @@
-import { getCurrentUser } from "@/auth/current-user";
+import { currentUserForRead } from "@/auth/session-cookie";
 import { json, error, unauthorized, notFound } from "@/lib/http";
 import {
   eventDashboard,
@@ -17,9 +17,13 @@ type Ctx = { params: Promise<{ id: string }> };
  * Thin, like every other route here: authenticate, call the service, map the
  * result. Another host's event is a 404 rather than a 403 — the existence of
  * somebody else's guest list is itself private.
+ *
+ * A read, so it takes the host's session cookie as well as the bearer token:
+ * the dashboard page's "Export CSV" is an ordinary link the browser follows,
+ * and the alternative was putting the credential back into a URL.
  */
 export async function GET(request: Request, ctx: Ctx): Promise<Response> {
-  const user = await getCurrentUser(request);
+  const user = await currentUserForRead(request);
   if (!user) return unauthorized();
 
   const { id } = await ctx.params;

@@ -180,3 +180,79 @@ export async function getEvent(
   if (!event) return missing;
   return { ok: true, value: toEventView(event) };
 }
+
+export type EventUpdate = Partial<EventInput>;
+
+export type UpdateEventResult =
+  | { ok: true; value: EventView }
+  | { ok: false; reason: "NOT_FOUND" }
+  | { ok: false; reason: "INVALID_DATES"; message: string };
+
+/**
+ * Change an event the caller hosts — including cancelling it.
+ *
+ * Cancellation is a status, not a deletion, and that is the point: the event
+ * still exists, so everyone already invited can open their link and read that
+ * it is off, and the host keeps the guest list. The refusals that follow from
+ * the status live where they already lived — `inviteFamily` turns away new
+ * households, `validateRsvp` turns away new and changed answers — so this
+ * function writes one column and changes nothing about how those are enforced.
+ *
+ * Cancelling is reversible for the same reason. An event that was called off
+ * and is back on is an ordinary thing to happen, and nothing here is destroyed
+ * in the meantime.
+ *
+ * Partial: a field that was not sent is not touched. `undefined` means "leave
+ * it", `null` means "clear it", which is why the input type distinguishes them.
+ */
+export async function updateEvent(
+  eventId: string,
+  hostId: string,
+  input: EventUpdate,
+): Promise<UpdateEventResult> {
+  const existing = await hostedEvent(eventId, hostId);
+  if (!existing) return missing;
+
+  // Date ordering is judged on the event as it will be, not on the fields that
+  // happened to arrive: moving the start alone must not leave a deadline
+  // stranded after it.
+  const startsAt = input.startsAt === undefined ? existing.startsAt : input.startsAt;
+  const endsAt = input.endsAt === undefined ? existing.endsAt : input.endsAt;
+  const rsvpDeadline =
+    input.rsvpDeadline === undefined ? existing.rsvpDeadline : input.rsvpDeadline;
+
+  if (startsAt && rsvpDeadline && rsvpDeadline > startsAt) {
+    return {
+      ok: false,
+      reason: "INVALID_DATES",
+      message: "The RSVP deadline must not be after the event starts.",
+    };
+  }
+  if (startsAt && endsAt && endsAt < startsAt) {
+    return {
+      ok: false,
+      reason: "INVALID_DATES",
+      message: "The event cannot end before it starts.",
+    };
+  }
+
+  const changes: Partial<typeof events.$inferInsert> = { updatedAt: new Date() };
+  if (input.title !== undefined) changes.title = input.title;
+  if (input.description !== undefined) changes.description = input.description;
+  if (input.location !== undefined) changes.location = input.location;
+  if (input.startsAt !== undefined) changes.startsAt = input.startsAt;
+  if (input.endsAt !== undefined) changes.endsAt = input.endsAt;
+  if (input.timezone !== undefined) changes.timezone = input.timezone;
+  if (input.rsvpDeadline !== undefined) changes.rsvpDeadline = input.rsvpDeadline;
+  if (input.maxPartySize !== undefined) changes.maxPartySize = input.maxPartySize;
+  if (input.status !== undefined) changes.status = input.status;
+
+  const [updated] = await getDb()
+    .update(events)
+    .set(changes)
+    .where(and(eq(events.id, eventId), eq(events.hostId, hostId), isNull(events.deletedAt)))
+    .returning();
+
+  if (!updated) return missing;
+  return { ok: true, value: toEventView(updated) };
+}

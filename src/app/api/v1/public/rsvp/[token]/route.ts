@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { json, error, notFound } from "@/lib/http";
+import { checkPublicWrite, rateLimited } from "@/lib/rate-limit";
 import { RSVP_STATUSES } from "@/db/schema";
 import { submitRsvp } from "@/services/submit-rsvp";
 import {
@@ -49,6 +50,11 @@ export async function PATCH(
   ctx: { params: Promise<{ token: string }> },
 ): Promise<Response> {
   const { token } = await ctx.params;
+
+  // Same guard as the submit endpoint, and for the same reason: this is a
+  // write reachable with a link alone.
+  const allowance = checkPublicWrite(request, token);
+  if (!allowance.ok) return rateLimited(allowance.retryAfterSeconds);
 
   // Only a response token edits an existing answer. An event's general link
   // can start one (at the submit endpoint), but it identifies no household, so
