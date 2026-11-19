@@ -7,12 +7,20 @@ import {
   createAdHocHousehold,
   resolvePublicToken,
 } from "@/services/public-invitation";
+import { resolveResponseToken } from "@/services/rsvp-response";
 import type { RSVP_STATUSES } from "@/db/schema";
 
 export type RsvpStatus = (typeof RSVP_STATUSES)[number];
 
 export interface SubmitRsvpInput {
-  invitationToken: string;
+  /**
+   * The credential the writer presented. Two of the three open this path: an
+   * event's **general link** (a first answer from a guest nobody listed) and a
+   * household's **response token** (the owner answering, or changing an answer
+   * already given). A household's **invitation link** is refused — it admits
+   * the bearer to read, never to write.
+   */
+  token: string;
   status: RsvpStatus;
   partySize?: number | null;
   message?: string | null;
@@ -40,6 +48,12 @@ export type SubmitRsvpResult =
       responseToken: string | null;
     }
   | { ok: false; reason: "INVITATION_NOT_FOUND" }
+  /**
+   * The caller presented a household's *view* link. Distinct from "not found"
+   * on purpose: the link is real and the bearer may read with it — what they
+   * may not do is answer for the household. The owner holds that credential.
+   */
+  | { ok: false; reason: "VIEW_LINK_CANNOT_SUBMIT"; message: string }
   | { ok: false; reason: RsvpRejection["code"]; message: string };
 
 /**
@@ -66,8 +80,26 @@ export async function submitRsvp(
 ): Promise<SubmitRsvpResult> {
   const db = getDb();
 
-  const resolved = await resolvePublicToken(input.invitationToken);
+  /**
+   * Which credential is this? The response token is tried first, because it is
+   * the only one that may change an existing answer; a general link falls
+   * through to the view resolver, and a household's invitation link resolves
+   * there too — and is then refused.
+   */
+  const resolved =
+    (await resolveResponseToken(input.token)) ??
+    (await resolvePublicToken(input.token));
   if (!resolved) return { ok: false, reason: "INVITATION_NOT_FOUND" };
+
+  if (resolved.kind === "INVITATION") {
+    return {
+      ok: false,
+      reason: "VIEW_LINK_CANNOT_SUBMIT",
+      message:
+        "This link shows the invitation but can't answer for your household. " +
+        "The person who set up your household was sent the link that can.",
+    };
+  }
 
   const names = (input.attendeeNames ?? []).map((n) => n.trim()).filter(Boolean);
 
@@ -90,7 +122,7 @@ export async function submitRsvp(
 
   // Only now that the answer is known to be acceptable does anything get
   // created for a guest nobody listed.
-  let invitation = resolved.kind === "INVITATION" ? resolved.invitation : null;
+  let invitation = resolved.kind === "RESPONSE" ? resolved.invitation : null;
   let responseToken: string | null = null;
   if (resolved.kind === "GENERAL_LINK") {
     const household = await createAdHocHousehold(

@@ -64,6 +64,12 @@ export function RsvpForm({
   const [message, setMessage] = useState(currentResponse?.message ?? "");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  /**
+   * Returned only to a guest who arrived on the event's general link: nobody
+   * listed them, so this is the only way back to the answer they just gave.
+   * Coming back on the general link instead would start a second household.
+   */
+  const [returnLink, setReturnLink] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
   const showParty = status !== "NO";
@@ -116,6 +122,9 @@ export function RsvpForm({
         return;
       }
       setSaved(true);
+      if (typeof payload?.responseToken === "string") {
+        setReturnLink(`/invite/${encodeURIComponent(payload.responseToken)}`);
+      }
     } catch {
       setError("We couldn't reach the server. Please try again.");
     } finally {
@@ -134,8 +143,20 @@ export function RsvpForm({
       ) : null}
       {saved ? (
         <p className="saved" role="status">
-          Thank you — your household&apos;s answer is saved. You can come back to
-          this link and change it any time before the deadline.
+          Thank you — your household&apos;s answer is saved.{" "}
+          {returnLink ? (
+            <>
+              Keep this link to change it before the deadline:{" "}
+              <a href={returnLink}>your response</a>. It is the only way back to
+              this answer — opening the event link again would start a second
+              household.
+            </>
+          ) : (
+            <>
+              You can come back to this link and change it any time before the
+              deadline.
+            </>
+          )}
         </p>
       ) : null}
 

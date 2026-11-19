@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import InvitePage from "@/app/invite/[token]/page";
 import { deriveToken } from "@/lib/tokens";
+import { submitRsvp } from "@/services/submit-rsvp";
 import {
   createUser,
   createFamily,
@@ -41,8 +42,8 @@ async function invitedHousehold(
   const family = await createFamily(guest.id, { name: "The Patels" });
   await createFamilyMember(family.id, { name: "Asha" });
   await createFamilyMember(family.id, { name: "Ravi" });
-  const { token } = await createInvitation(event.id, family.id);
-  return { event, family, token };
+  const { token, responseToken } = await createInvitation(event.id, family.id);
+  return { event, family, token, responseToken };
 }
 
 describe("the invitation page", () => {
@@ -61,7 +62,7 @@ describe("the invitation page", () => {
   });
 
   it("offers yes, no and maybe", async () => {
-    const html = await render((await invitedHousehold()).token);
+    const html = await render((await invitedHousehold()).responseToken);
     expect(html).toContain('value="YES"');
     expect(html).toContain('value="NO"');
     expect(html).toContain('value="MAYBE"');
@@ -73,24 +74,24 @@ describe("the invitation page", () => {
    * this phrase being on the page in words.
    */
   it("says 'including yourself' next to the party size field", async () => {
-    const html = await render((await invitedHousehold()).token);
+    const html = await render((await invitedHousehold()).responseToken);
     expect(html.toLowerCase()).toContain("including yourself");
   });
 
   it("pre-fills the household's known members", async () => {
-    const html = await render((await invitedHousehold()).token);
+    const html = await render((await invitedHousehold()).responseToken);
     expect(html).toContain('value="Asha"');
     expect(html).toContain('value="Ravi"');
     expect(html).toContain("The Patels");
   });
 
   it("takes a message for the host", async () => {
-    const html = await render((await invitedHousehold()).token);
+    const html = await render((await invitedHousehold()).responseToken);
     expect(html.toLowerCase()).toContain("message");
   });
 
   it("is built for a phone", async () => {
-    const html = await render((await invitedHousehold()).token);
+    const html = await render((await invitedHousehold()).responseToken);
     // A single-column layout that starts at the phone width, and tap targets
     // that do not need pinch-zoom to hit.
     expect(html).toContain("@media");
@@ -133,5 +134,34 @@ describe("the invitation page", () => {
   it("renders nothing identifying when the link matches nothing", async () => {
     const html = await render("not-a-real-token");
     expect(html.toLowerCase()).toContain("not found");
+  });
+});
+
+describe("the two links show the same event and offer different powers", () => {
+  it("gives a member holding the view link no form to submit with", async () => {
+    const { token } = await invitedHousehold();
+    const html = await render(token);
+
+    expect(html).toContain("Diwali at the Patels");
+    expect(html).not.toContain('value="MAYBE"');
+    // And says why, rather than leaving a guest hunting for a missing form.
+    expect(html.toLowerCase()).toContain("set up your household");
+  });
+
+  it("shows a member the answer their household has already given", async () => {
+    const { token, responseToken } = await invitedHousehold();
+    await submitRsvp({ token: responseToken, status: "YES", partySize: 2 });
+
+    const html = await render(token);
+    expect(html).toContain("YES");
+  });
+
+  it("opens the editor for the owner's response link", async () => {
+    const { responseToken } = await invitedHousehold();
+    const html = await render(responseToken);
+
+    expect(html).toContain("Diwali at the Patels");
+    expect(html).toContain('value="MAYBE"');
+    expect(html).toContain("The Patels");
   });
 });

@@ -107,8 +107,15 @@ export interface PublicEventView {
   status: EventRow["status"];
 }
 
+/**
+ * Which credential the reader arrived on, and therefore what they may do:
+ * `INVITATION` reads and nothing else, while `GENERAL_LINK` and `RESPONSE` may
+ * also answer.
+ */
+export type PublicTokenKind = ResolvedPublicToken["kind"] | "RESPONSE";
+
 export interface PublicInvitationView {
-  tokenKind: ResolvedPublicToken["kind"];
+  tokenKind: PublicTokenKind;
   event: PublicEventView;
   /** The household this link belongs to, when it belongs to one. */
   householdName: string | null;
@@ -128,7 +135,8 @@ export interface PublicInvitationView {
   } | null;
 }
 
-function toPublicEventView(event: EventRow): PublicEventView {
+/** The event as a guest may read it: no host, no guest list, no ids. */
+export function publicEventView(event: EventRow): PublicEventView {
   return {
     title: event.title,
     description: event.description,
@@ -159,7 +167,7 @@ export async function publicInvitation(
   if (resolved.kind === "GENERAL_LINK") {
     return {
       tokenKind: "GENERAL_LINK",
-      event: toPublicEventView(resolved.event),
+      event: publicEventView(resolved.event),
       householdName: null,
       householdMembers: [],
       currentResponse: null,
@@ -202,7 +210,7 @@ export async function publicInvitation(
 
   return {
     tokenKind: "INVITATION",
-    event: toPublicEventView(resolved.event),
+    event: publicEventView(resolved.event),
     householdName: resolved.familyName,
     householdMembers: members.map((m) => m.name),
     currentResponse: existing

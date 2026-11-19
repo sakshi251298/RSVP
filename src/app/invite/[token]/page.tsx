@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { publicInvitation } from "@/services/public-invitation";
+import { responseTokenView } from "@/services/rsvp-response";
 import {
   deadlinePassed,
   formatInTimeZone,
@@ -64,7 +65,13 @@ export default async function InvitePage({
   params: Promise<{ token: string }>;
 }) {
   const { token } = await params;
-  const invitation = await publicInvitation(token);
+  /**
+   * Three credentials reach this page. Two of them may answer — the event's
+   * general link and the household's response link — and the third, the
+   * invitation link every member of the household holds, may only read.
+   */
+  const invitation =
+    (await publicInvitation(token)) ?? (await responseTokenView(token));
 
   if (!invitation) {
     return (
@@ -91,6 +98,12 @@ export default async function InvitePage({
     { rsvpDeadline: event.rsvpDeadline, timezone: zone },
     now,
   );
+  /**
+   * Holding the view link is not holding the credential. A member who opens it
+   * reads the event and the answer; the form belongs to whoever holds the
+   * response link, and offering it here would only produce a refusal.
+   */
+  const mayAnswer = invitation.tokenKind !== "INVITATION";
   const open = !cancelled && !unpublished && !closed;
 
   return (
@@ -165,7 +178,15 @@ export default async function InvitePage({
         </p>
       ) : null}
 
-      {open ? (
+      {open && !mayAnswer ? (
+        <p className="note">
+          Your household answers with its own response link, which went to
+          whoever set up your household here. This link shows you the
+          invitation and the answer; it can&apos;t change it.
+        </p>
+      ) : null}
+
+      {open && mayAnswer ? (
         <RsvpForm
           token={token}
           householdMembers={invitation.householdMembers}

@@ -327,10 +327,10 @@ describe("DELETE /api/v1/families/{id}/members/{memberId} — removing vs retiri
 
     const host = await createUser();
     const event = await createEvent(host.id);
-    const { token } = await createInvitation(event.id, family.id);
+    const { responseToken } = await createInvitation(event.id, family.id);
     await callJson(submitRsvp, {
-      url: `/api/v1/public/invitations/${token}/rsvp`,
-      params: { token },
+      url: `/api/v1/public/invitations/${responseToken}/rsvp`,
+      params: { token: responseToken },
       json: { status: "YES", partySize: 2, attendeeNames: ["Ravi Patel", "Asha Patel"] },
       ip: "203.0.113.20",
     });
@@ -365,10 +365,10 @@ describe("DELETE /api/v1/families/{id}/members/{memberId} — removing vs retiri
 
     const host = await createUser();
     const event = await createEvent(host.id);
-    const { token } = await createInvitation(event.id, family.id);
+    const { responseToken } = await createInvitation(event.id, family.id);
     const submitted = await callJson(submitRsvp, {
-      url: `/api/v1/public/invitations/${token}/rsvp`,
-      params: { token },
+      url: `/api/v1/public/invitations/${responseToken}/rsvp`,
+      params: { token: responseToken },
       json: { status: "YES", partySize: 1, attendeeNames: ["Ravi Patel"] },
       ip: "203.0.113.21",
     });

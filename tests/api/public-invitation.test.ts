@@ -69,10 +69,12 @@ describe("GET /api/v1/public/invitations/{token}", () => {
   });
 
   it("shows the answer already on file to a household coming back", async () => {
-    const { token } = await invitedHousehold();
+    const { token, responseToken } = await invitedHousehold();
+    // Answered by the owner, with the credential only the owner holds; read
+    // back through the view link every member holds.
     await callJson(POST, {
-      url: `/api/v1/public/invitations/${token}/rsvp`,
-      params: { token },
+      url: `/api/v1/public/invitations/${responseToken}/rsvp`,
+      params: { token: responseToken },
       json: { status: "YES", partySize: 2, attendeeNames: ["Asha", "Ravi"], message: "Bringing laddu" },
       ip: nextIp(),
     });
@@ -88,11 +90,11 @@ describe("GET /api/v1/public/invitations/{token}", () => {
   // them in, and all the rows are written in one statement sharing a single
   // timestamp — so the order has to be stored rather than inferred.
   it("keeps the attendee names in the order the guest gave them", async () => {
-    const { token } = await invitedHousehold();
+    const { token, responseToken } = await invitedHousehold();
     const names = ["Zubin", "Asha", "Mira", "Ravi"];
     await callJson(POST, {
-      url: `/api/v1/public/invitations/${token}/rsvp`,
-      params: { token },
+      url: `/api/v1/public/invitations/${responseToken}/rsvp`,
+      params: { token: responseToken },
       json: { status: "YES", partySize: 4, attendeeNames: names },
       ip: nextIp(),
     });

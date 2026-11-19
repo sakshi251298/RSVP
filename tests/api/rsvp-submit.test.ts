@@ -46,10 +46,10 @@ function post(token: string, body: unknown) {
   });
 }
 
-describe("a household answers through its invitation link", () => {
+describe("a household answers with the owner's response link", () => {
   it("accepts YES with a party size that counts the respondent", async () => {
-    const { token } = await invited();
-    const { status, body } = await post(token, {
+    const { responseToken } = await invited();
+    const { status, body } = await post(responseToken, {
       status: "YES",
       partySize: 4,
       attendeeNames: ["Ada", "Grace", "Alan", "Edsger"],
@@ -63,8 +63,8 @@ describe("a household answers through its invitation link", () => {
   });
 
   it("accepts NO and records it as a party of zero", async () => {
-    const { token } = await invited();
-    const { status, body } = await post(token, { status: "NO" });
+    const { responseToken } = await invited();
+    const { status, body } = await post(responseToken, { status: "NO" });
 
     expect(status).toBe(200);
     expect(body.status).toBe("NO");
@@ -72,8 +72,8 @@ describe("a household answers through its invitation link", () => {
   });
 
   it("accepts MAYBE without a party size", async () => {
-    const { token } = await invited();
-    const { status, body } = await post(token, { status: "MAYBE" });
+    const { responseToken } = await invited();
+    const { status, body } = await post(responseToken, { status: "MAYBE" });
 
     expect(status).toBe(200);
     expect(body.status).toBe("MAYBE");
@@ -83,29 +83,29 @@ describe("a household answers through its invitation link", () => {
 
 describe("the server refuses an answer the rules do not allow", () => {
   it("refuses a party larger than the event's maximum", async () => {
-    const { token } = await invited({ maxPartySize: 4 });
-    const { status, body } = await post(token, { status: "YES", partySize: 5 });
+    const { responseToken } = await invited({ maxPartySize: 4 });
+    const { status, body } = await post(responseToken, { status: "YES", partySize: 5 });
 
     expect(status).toBe(422);
     expect(body.error.code).toBe("PARTY_SIZE_ABOVE_MAXIMUM");
   });
 
   it("accepts a party exactly at the maximum", async () => {
-    const { token } = await invited({ maxPartySize: 4 });
-    expect((await post(token, { status: "YES", partySize: 4 })).status).toBe(200);
+    const { responseToken } = await invited({ maxPartySize: 4 });
+    expect((await post(responseToken, { status: "YES", partySize: 4 })).status).toBe(200);
   });
 
   it("refuses YES with a party size of zero", async () => {
-    const { token } = await invited();
-    const { status, body } = await post(token, { status: "YES", partySize: 0 });
+    const { responseToken } = await invited();
+    const { status, body } = await post(responseToken, { status: "YES", partySize: 0 });
 
     expect(status).toBe(422);
     expect(body.error.code).toBe("PARTY_SIZE_TOO_SMALL");
   });
 
   it("refuses attendee names that disagree with the party size", async () => {
-    const { token } = await invited();
-    const { status, body } = await post(token, {
+    const { responseToken } = await invited();
+    const { status, body } = await post(responseToken, {
       status: "YES",
       partySize: 4,
       attendeeNames: ["Ada", "Grace"],
@@ -116,34 +116,34 @@ describe("the server refuses an answer the rules do not allow", () => {
   });
 
   it("refuses a submission after the deadline", async () => {
-    const { token } = await invited({
+    const { responseToken } = await invited({
       rsvpDeadline: new Date(Date.now() - 60 * 60 * 1000),
     });
-    const { status, body } = await post(token, { status: "YES", partySize: 2 });
+    const { status, body } = await post(responseToken, { status: "YES", partySize: 2 });
 
     expect(status).toBe(422);
     expect(body.error.code).toBe("DEADLINE_PASSED");
   });
 
   it("refuses a submission to a cancelled event", async () => {
-    const { token } = await invited({ status: "CANCELLED" });
-    const { status, body } = await post(token, { status: "YES", partySize: 2 });
+    const { responseToken } = await invited({ status: "CANCELLED" });
+    const { status, body } = await post(responseToken, { status: "YES", partySize: 2 });
 
     expect(status).toBe(422);
     expect(body.error.code).toBe("EVENT_CANCELLED");
   });
 
   it("refuses a submission to an unpublished event", async () => {
-    const { token } = await invited({ status: "DRAFT" });
-    const { status, body } = await post(token, { status: "YES", partySize: 2 });
+    const { responseToken } = await invited({ status: "DRAFT" });
+    const { status, body } = await post(responseToken, { status: "YES", partySize: 2 });
 
     expect(status).toBe(422);
     expect(body.error.code).toBe("EVENT_NOT_PUBLISHED");
   });
 
   it("writes nothing when the answer is refused", async () => {
-    const { event, family, token } = await invited({ maxPartySize: 2 });
-    await post(token, { status: "YES", partySize: 9 });
+    const { event, family, responseToken } = await invited({ maxPartySize: 2 });
+    await post(responseToken, { status: "YES", partySize: 9 });
 
     const rows = await getDb()
       .select({ id: rsvps.id })
@@ -162,17 +162,17 @@ describe("the server refuses an answer the rules do not allow", () => {
       "2026-03-08T09:00",
       "America/Chicago",
     );
-    const { token } = await invited({ rsvpDeadline, timezone: "America/Chicago" });
+    const { responseToken } = await invited({ rsvpDeadline, timezone: "America/Chicago" });
 
     const atTheMoment = await submitRsvp(
-      { invitationToken: token, status: "YES", partySize: 2 },
+      { token: responseToken, status: "YES", partySize: 2 },
       rsvpDeadline,
     );
     expect(atTheMoment.ok).toBe(false);
     if (!atTheMoment.ok) expect(atTheMoment.reason).toBe("DEADLINE_PASSED");
 
     const justBefore = await submitRsvp(
-      { invitationToken: token, status: "YES", partySize: 2 },
+      { token: responseToken, status: "YES", partySize: 2 },
       new Date(rsvpDeadline.getTime() - 1),
     );
     expect(justBefore.ok).toBe(true);
