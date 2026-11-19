@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # The suite needs a real PostgreSQL — the uniqueness constraint under
+    # concurrency is the thing under test and does not exist above the database.
+    # Locally this is docker compose; here it is a service container. The only
+    # difference is the port, supplied through TEST_DATABASE_URL below.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rsvp
+          POSTGRES_PASSWORD: rsvp
+          POSTGRES_DB: rsvp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rsvp -d rsvp"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      TEST_DATABASE_URL: postgres://rsvp:rsvp@127.0.0.1:5432/rsvp
+      DATABASE_URL: postgres://rsvp:rsvp@127.0.0.1:5432/rsvp
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # next-env.d.ts and .next/types are generated, not committed, and tsc
+      # needs them.
+      - run: pnpm exec next typegen
+
+      - run: pnpm typecheck
+
+      - run: pnpm test
+
+      - run: pnpm build
+
+      # Catches a schema change that was never generated into a migration: the
+      # baseline is the source of truth every other ticket builds on.
+      - name: Migrations match the schema
+        run: |
+          pnpm db:generate
+          if ! git diff --quiet -- drizzle; then
+            echo "::error::src/db/schema is ahead of drizzle/ — run 'pnpm db:generate' and commit the result."
+            git --no-pager diff -- drizzle
+            exit 1
+          fi
