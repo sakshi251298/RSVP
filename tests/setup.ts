@@ -1,6 +1,16 @@
 import { inject, beforeEach, afterAll } from "vitest";
 import { closeDb } from "@/db/client";
+import { setEmailSender } from "@/email";
+import { FakeEmailSender } from "@/email/fake";
 import { resetDb } from "./helpers/reset-db";
+
+/**
+ * The outbox for the test currently running. Replaced before each test, so one
+ * test never reads another's messages. The email port is the only thing in this
+ * suite that is faked — everything else is the real database and the real
+ * handlers.
+ */
+export let outbox = new FakeEmailSender();
 
 // Set before any test file's imports run, so the lazy pool in src/db/client.ts
 // connects to this run's ephemeral schema.
@@ -9,9 +19,10 @@ process.env.DB_SCHEMA = inject("dbSchema");
 
 beforeEach(async () => {
   await resetDb();
-  // Later tickets add here: setEmailSender(new FakeEmailSender()) and
-  // resetRateLimits(). Both are in-memory singletons that must not leak
-  // between tests.
+  outbox = new FakeEmailSender();
+  setEmailSender(outbox);
+  // A later ticket adds resetRateLimits() here. Both are in-memory singletons
+  // that must not leak between tests.
 });
 
 afterAll(async () => {
