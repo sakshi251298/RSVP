@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { getDb } from "@/db/client";
 import {
   users,
@@ -7,7 +8,7 @@ import {
   invitations,
   rsvpTokens,
 } from "@/db/schema";
-import { generateToken, hashToken } from "@/lib/tokens";
+import { deriveToken, generateToken, hashToken } from "@/lib/tokens";
 
 /**
  * Factories insert real rows through the real client. Nothing here is a stub:
@@ -76,15 +77,21 @@ export async function createEvent(
   hostId: string,
   overrides: Partial<typeof events.$inferInsert> = {},
 ) {
-  const generalLink = overrides.generalLinkToken ?? generateToken();
+  // Mint the id here, exactly as `services/events` does, so the general link can
+  // be derived from it before the row exists.
+  const id = overrides.id ?? randomUUID();
+  const version = overrides.generalLinkTokenVersion ?? 1;
   const [event] = await getDb()
     .insert(events)
     .values({
+      id,
       hostId,
       // Factory rows look like API-made rows: an event always has its general
       // shareable link, so a test can exercise that path without the host API.
-      generalLinkToken: generalLink,
-      generalLinkTokenHash: hashToken(generalLink),
+      generalLinkTokenVersion: version,
+      generalLinkTokenHash: hashToken(
+        deriveToken("event-general", id, version),
+      ),
       title: overrides.title ?? `Event ${unique()}`,
       timezone: overrides.timezone ?? "America/Chicago",
       status: overrides.status ?? "PUBLISHED",
@@ -102,13 +109,15 @@ export async function createInvitation(
   familyId: string,
   overrides: { source?: "HOST" | "GENERAL_LINK" } = {},
 ) {
-  const token = generateToken();
+  const id = randomUUID();
+  const token = deriveToken("invitation", id, 1);
   const [invitation] = await getDb()
     .insert(invitations)
     .values({
+      id,
       eventId,
       familyId,
-      token,
+      tokenVersion: 1,
       tokenHash: hashToken(token),
       source: overrides.source ?? "HOST",
       lastSentAt: new Date(),
@@ -118,11 +127,14 @@ export async function createInvitation(
   // The real invite path issues a response token with the invitation, so the
   // factory does too: `token` admits the bearer to view, `responseToken`
   // authorizes the owner's answer. A test that conflates them would pass here
-  // and fail against the API.
-  const responseToken = generateToken();
+  // and fail against the API. Neither is stored — both are derived, as the
+  // services derive them, so the factory cannot drift from the real path.
+  const responseTokenId = randomUUID();
+  const responseToken = deriveToken("rsvp", responseTokenId, 1);
   await getDb().insert(rsvpTokens).values({
+    id: responseTokenId,
     invitationId: invitation.id,
-    token: responseToken,
+    tokenVersion: 1,
     tokenHash: hashToken(responseToken),
   });
 

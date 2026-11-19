@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { families, familyMembers, invitations, rsvpTokens } from "@/db/schema";
-import { generateToken, hashToken } from "@/lib/tokens";
+import { deriveToken, hashToken } from "@/lib/tokens";
 import { hostedEvent } from "@/services/events";
 
 /**
@@ -91,10 +92,14 @@ async function deliveryReport(familyId: string): Promise<DeliveryReport> {
   };
 }
 
-/** The household's current, unrevoked response token, if it has one. */
+/**
+ * The household's current, unrevoked response token, if it has one. Derived
+ * from the row rather than read out of it, so repeated reads hand the host the
+ * same link and nothing usable is stored.
+ */
 async function activeResponseToken(invitationId: string): Promise<string | null> {
   const [row] = await getDb()
-    .select({ token: rsvpTokens.token })
+    .select({ id: rsvpTokens.id, version: rsvpTokens.tokenVersion })
     .from(rsvpTokens)
     .where(
       and(
@@ -104,7 +109,7 @@ async function activeResponseToken(invitationId: string): Promise<string | null>
     )
     .orderBy(asc(rsvpTokens.createdAt))
     .limit(1);
-  return row?.token ?? null;
+  return row ? deriveToken("rsvp", row.id, row.version) : null;
 }
 
 async function toInvitationView(
@@ -117,7 +122,11 @@ async function toInvitationView(
     familyId: invitation.familyId,
     familyName,
     source: invitation.source,
-    invitationToken: invitation.token,
+    invitationToken: deriveToken(
+      "invitation",
+      invitation.id,
+      invitation.tokenVersion,
+    ),
     responseToken: await activeResponseToken(invitation.id),
     lastSentAt: invitation.lastSentAt,
     revokedAt: invitation.revokedAt,
@@ -164,14 +173,19 @@ export async function inviteFamily(
     .limit(1);
   if (!family) return { ok: false, reason: "FAMILY_NOT_FOUND" };
 
-  const token = generateToken();
+  // Mint the id here so the token can be derived from it before the row exists.
+  // On conflict this id is discarded and the existing row comes back, which is
+  // exactly what distinguishes a first invite from a re-send below.
+  const id = randomUUID();
+  const token = deriveToken("invitation", id, 1);
 
   const [invitation] = await getDb()
     .insert(invitations)
     .values({
+      id,
       eventId,
       familyId,
-      token,
+      tokenVersion: 1,
       tokenHash: hashToken(token),
       source: "HOST",
       lastSentAt: now,
@@ -190,17 +204,20 @@ export async function inviteFamily(
     .returning();
 
   // `created` distinguishes a first invitation from a re-send so the route can
-  // answer 201 or 200. The returned row's own token tells us which happened:
-  // on conflict the stored token is the one the household already has.
-  const created = invitation.token === token;
+  // answer 201 or 200. The returned row's id tells us which happened: on
+  // conflict it is the household's existing invitation, not the one we minted.
+  const created = invitation.id === id;
 
   if (created) {
-    const responseToken = generateToken();
-    await getDb().insert(rsvpTokens).values({
-      invitationId: invitation.id,
-      token: responseToken,
-      tokenHash: hashToken(responseToken),
-    });
+    const responseTokenId = randomUUID();
+    await getDb()
+      .insert(rsvpTokens)
+      .values({
+        id: responseTokenId,
+        invitationId: invitation.id,
+        tokenVersion: 1,
+        tokenHash: hashToken(deriveToken("rsvp", responseTokenId, 1)),
+      });
   }
 
   return {

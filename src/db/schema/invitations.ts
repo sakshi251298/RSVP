@@ -1,4 +1,11 @@
-import { pgTable, uuid, text, timestamp, unique } from "drizzle-orm/pg-core";
+import {
+  pgTable,
+  uuid,
+  text,
+  integer,
+  timestamp,
+  unique,
+} from "drizzle-orm/pg-core";
 import { events } from "./events";
 import { families } from "./families";
 
@@ -28,10 +35,12 @@ export const invitations = pgTable(
       .references(() => families.id, { onDelete: "cascade" }),
     // SHA-256 of the household's view link token — the lookup key.
     tokenHash: text("token_hash").notNull(),
-    // The plaintext of the same token. See the note on events.general_link_token
-    // for why a capability link is stored recoverably and looked up by hash: the
-    // host re-copies this link and the email fan-out embeds it.
-    token: text("token"),
+    // Which generation of this household's view link is current. The token is
+    // never stored: it is derived from ("invitation", id, version) under
+    // TOKEN_SECRET, so the host can re-copy and re-send it without rotation,
+    // and a database dump without the secret yields no working link. Bump this
+    // and rewrite `token_hash` to rotate.
+    tokenVersion: integer("token_version").notNull().default(1),
     source: text("source", { enum: INVITATION_SOURCES })
       .notNull()
       .default("HOST"),
