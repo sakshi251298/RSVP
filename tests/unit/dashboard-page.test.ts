@@ -59,14 +59,14 @@ async function scenario() {
   const lindqvists = await household(event.id, "The Lindqvists");
   await household(event.id, "The Novaks"); // silent
 
-  await respond(patels.token, {
+  await respond(patels.responseToken, {
     status: "YES",
     partySize: 4,
     attendeeNames: ["Asha", "Ravi", "Mira", "Dev"],
     message: "Bringing dessert.",
   });
-  await respond(okonkwos.token, { status: "NO", partySize: 0 });
-  await respond(lindqvists.token, { status: "MAYBE", partySize: 3 });
+  await respond(okonkwos.responseToken, { status: "NO", partySize: 0 });
+  await respond(lindqvists.responseToken, { status: "MAYBE", partySize: 3 });
 
   return { host, event, patels };
 }

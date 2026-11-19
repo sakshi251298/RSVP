@@ -91,7 +91,7 @@ describe("the host dashboard", () => {
     ]);
     await invitedHousehold(event.id, "The Okonkwos", ["Ada", "Chidi"]);
 
-    await respond(patels.token, {
+    await respond(patels.responseToken, {
       status: "YES",
       partySize: 4,
       attendeeNames: ["Asha", "Ravi", "Mira", "Dev"],
@@ -128,10 +128,10 @@ describe("the host dashboard", () => {
     const no = await invitedHousehold(event.id, "The Aguilars");
     await invitedHousehold(event.id, "The Novaks"); // never answers
 
-    await respond(yes.token, { status: "YES", partySize: 4 });
-    await respond(alsoYes.token, { status: "YES", partySize: 2 });
-    await respond(maybe.token, { status: "MAYBE", partySize: 3 });
-    await respond(no.token, { status: "NO", partySize: 0 });
+    await respond(yes.responseToken, { status: "YES", partySize: 4 });
+    await respond(alsoYes.responseToken, { status: "YES", partySize: 2 });
+    await respond(maybe.responseToken, { status: "MAYBE", partySize: 3 });
+    await respond(no.responseToken, { status: "NO", partySize: 0 });
 
     const { body } = await dashboard(event.id, host.token);
 
@@ -169,8 +169,8 @@ describe("the host dashboard", () => {
     const switching = await invitedHousehold(event.id, "The Patels");
     const staying = await invitedHousehold(event.id, "The Okonkwos");
 
-    await respond(switching.token, { status: "YES", partySize: 4 });
-    await respond(staying.token, { status: "YES", partySize: 2 });
+    await respond(switching.responseToken, { status: "YES", partySize: 4 });
+    await respond(staying.responseToken, { status: "YES", partySize: 2 });
 
     const before = await dashboard(event.id, host.token);
     expect(before.body.summary.attendees.confirmed).toBe(6);
@@ -178,7 +178,7 @@ describe("the host dashboard", () => {
 
     // The same household answers again. One household, one answer: the old one
     // is replaced, not added to.
-    await respond(switching.token, { status: "NO", partySize: 0 });
+    await respond(switching.responseToken, { status: "NO", partySize: 0 });
 
     const after = await dashboard(event.id, host.token);
     expect(after.body.summary.attendees.confirmed).toBe(2);
@@ -201,15 +201,15 @@ describe("the host dashboard", () => {
     const { host, event } = await hostWithEvent();
     const household = await invitedHousehold(event.id, "The Patels");
 
-    await respond(household.token, { status: "YES", partySize: 5 });
+    await respond(household.responseToken, { status: "YES", partySize: 5 });
     expect((await dashboard(event.id, host.token)).body.summary.attendees.confirmed).toBe(5);
 
-    await respond(household.token, { status: "YES", partySize: 2 });
+    await respond(household.responseToken, { status: "YES", partySize: 2 });
     expect((await dashboard(event.id, host.token)).body.summary.attendees.confirmed).toBe(2);
 
     // And YES -> MAYBE moves the people from confirmed to tentative, rather
     // than counting them in both.
-    await respond(household.token, { status: "MAYBE", partySize: 2 });
+    await respond(household.responseToken, { status: "MAYBE", partySize: 2 });
     const { body } = await dashboard(event.id, host.token);
     expect(body.summary.attendees).toEqual({ confirmed: 0, tentative: 2 });
   });
@@ -219,8 +219,8 @@ describe("the host dashboard", () => {
     const invited = await invitedHousehold(event.id, "The Patels");
     const withdrawn = await invitedHousehold(event.id, "The Okonkwos");
 
-    await respond(invited.token, { status: "YES", partySize: 3 });
-    await respond(withdrawn.token, { status: "YES", partySize: 2 });
+    await respond(invited.responseToken, { status: "YES", partySize: 3 });
+    await respond(withdrawn.responseToken, { status: "YES", partySize: 2 });
     expect((await dashboard(event.id, host.token)).body.summary.attendees.confirmed).toBe(5);
 
     // The host-facing revoke endpoint is not built yet (it belongs to the
@@ -240,7 +240,7 @@ describe("the host dashboard", () => {
   it("refuses to show one host's dashboard to another host", async () => {
     const { host, event } = await hostWithEvent();
     const household = await invitedHousehold(event.id, "The Patels");
-    await respond(household.token, { status: "YES", partySize: 4 });
+    await respond(household.responseToken, { status: "YES", partySize: 4 });
 
     const stranger = await createUser();
     const refused = await dashboard(event.id, stranger.token);
@@ -263,8 +263,8 @@ describe("the host dashboard", () => {
     const no = await invitedHousehold(event.id, "The Okonkwos");
     await invitedHousehold(event.id, "The Novaks");
 
-    await respond(yes.token, { status: "YES", partySize: 4 });
-    await respond(no.token, { status: "NO", partySize: 0 });
+    await respond(yes.responseToken, { status: "YES", partySize: 4 });
+    await respond(no.responseToken, { status: "NO", partySize: 0 });
 
     const onlyYes = await dashboard(event.id, host.token, "?status=YES");
     expect(onlyYes.body.households.map((h: any) => h.householdName)).toEqual([
@@ -296,18 +296,18 @@ describe("the host dashboard", () => {
     const okonkwos = await invitedHousehold(event.id, "The Okonkwos");
     const novaks = await invitedHousehold(event.id, "The Novaks");
 
-    await respond(patels.token, {
+    await respond(patels.responseToken, {
       status: "YES",
       partySize: 2,
       attendeeNames: ["Asha", "Ravi"],
     });
-    await respond(okonkwos.token, {
+    await respond(okonkwos.responseToken, {
       status: "YES",
       partySize: 1,
       attendeeNames: ["Ada"],
       message: "Bringing a highchair.",
     });
-    await respond(novaks.token, { status: "NO", partySize: 0 });
+    await respond(novaks.responseToken, { status: "NO", partySize: 0 });
 
     const byHousehold = await dashboard(event.id, host.token, "?q=patel");
     expect(byHousehold.body.households.map((h: any) => h.householdName)).toEqual([
@@ -350,7 +350,7 @@ describe("the host dashboard", () => {
   it("counts a household that arrived through the general link", async () => {
     const { host, event } = await hostWithEvent();
     const invited = await invitedHousehold(event.id, "The Patels");
-    await respond(invited.token, { status: "YES", partySize: 2 });
+    await respond(invited.responseToken, { status: "YES", partySize: 2 });
 
     // Nobody listed these people: they opened the event's public link and
     // answered. They are a household like any other on this screen.
@@ -384,7 +384,7 @@ describe("the host dashboard", () => {
     const patels = await invitedHousehold(event.id, "The Patels");
     await invitedHousehold(event.id, "The Novaks");
 
-    await respond(patels.token, {
+    await respond(patels.responseToken, {
       status: "YES",
       partySize: 2,
       attendeeNames: ["Asha", "Ravi"],
