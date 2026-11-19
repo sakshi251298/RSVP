@@ -13,7 +13,10 @@ const isoDate = z
   .datetime({ offset: true })
   .transform((value) => new Date(value));
 
-export const eventInputSchema = z
+// Not exported: Next treats every export of a route module as a route
+// convention and `next build` fails the generated type check on anything it
+// does not recognise. Nothing outside this file used it.
+const eventInputSchema = z
   .object({
     title: z.string().trim().min(1).max(200),
     description: z.string().max(5000).nullish(),

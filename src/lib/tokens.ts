@@ -4,6 +4,17 @@ import {
   createHmac,
   timingSafeEqual,
 } from "node:crypto";
+import { tokenSecret } from "@/lib/token-secret";
+import type { TokenKind } from "@/lib/token-secret";
+
+/**
+ * Re-exported so every caller keeps importing tokens from one place. The
+ * definitions live in `lib/token-secret`, which imports no crypto, because
+ * `instrumentation.ts` has to read the secret at startup and is compiled for
+ * the Edge runtime too — where `node:crypto` cannot be bundled at all.
+ */
+export { tokenSecret, resetTokenSecret } from "@/lib/token-secret";
+export type { TokenKind } from "@/lib/token-secret";
 
 /**
  * Opaque, high-entropy credentials. 32 random bytes is far past guessable, and
@@ -20,53 +31,6 @@ export function generateToken(): string {
 
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
-}
-
-/**
- * The kinds of capability link this app issues. Part of the HMAC message, so a
- * token minted for one kind can never be replayed as another even if two rows
- * somehow shared an id.
- */
-export type TokenKind = "invitation" | "rsvp" | "event-general";
-
-/**
- * Fixed, well-known, and therefore worthless as a secret — which is the point.
- * Dev and test need determinism across process restarts; production must not be
- * allowed to run on a value that is printed in this file.
- */
-const DEV_TOKEN_SECRET = "dev-insecure-token-secret";
-
-let cachedSecret: string | undefined;
-
-/**
- * Read lazily, never at import time: the test harness and Next both set the
- * environment after modules load, and a module-level read would freeze whatever
- * happened to be there first.
- */
-export function tokenSecret(): string {
-  if (cachedSecret !== undefined) return cachedSecret;
-
-  const fromEnv = process.env.TOKEN_SECRET;
-  if (fromEnv && fromEnv.length > 0) {
-    cachedSecret = fromEnv;
-    return cachedSecret;
-  }
-
-  if (process.env.NODE_ENV === "production") {
-    throw new Error(
-      "TOKEN_SECRET is not set. Every invitation, RSVP and general event link " +
-        "is derived from it: without it the server can neither issue nor verify " +
-        "a link, and setting one later invalidates every link already issued.",
-    );
-  }
-
-  cachedSecret = DEV_TOKEN_SECRET;
-  return cachedSecret;
-}
-
-/** Test-only escape hatch: forget a secret read earlier in this process. */
-export function resetTokenSecret(): void {
-  cachedSecret = undefined;
 }
 
 /**

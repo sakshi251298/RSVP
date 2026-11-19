@@ -4,6 +4,7 @@ import {
   users,
   sessions,
   families,
+  familyMembers,
   events,
   invitations,
   rsvpTokens,
@@ -139,4 +140,20 @@ export async function createInvitation(
   });
 
   return { invitation, token, responseToken };
+}
+
+export async function createFamilyMember(
+  familyId: string,
+  overrides: { name?: string; email?: string | null; relationship?: string } = {},
+) {
+  const [member] = await getDb()
+    .insert(familyMembers)
+    .values({
+      familyId,
+      name: overrides.name ?? `Member ${unique()}`,
+      email: overrides.email === undefined ? `member-${unique()}@example.test` : overrides.email,
+      relationship: overrides.relationship ?? null,
+    })
+    .returning();
+  return member;
 }

@@ -1,7 +1,12 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { invitations, rsvpAttendees, rsvps } from "@/db/schema";
-import { hashToken } from "@/lib/tokens";
+import { rsvpAttendees, rsvps } from "@/db/schema";
+import { validateRsvp } from "@/domain/rsvp-validation";
+import type { RsvpRejection } from "@/domain/rsvp-validation";
+import {
+  createAdHocHousehold,
+  resolvePublicToken,
+} from "@/services/public-invitation";
 import type { RSVP_STATUSES } from "@/db/schema";
 
 export type RsvpStatus = (typeof RSVP_STATUSES)[number];
@@ -12,11 +17,30 @@ export interface SubmitRsvpInput {
   partySize?: number | null;
   message?: string | null;
   attendeeNames?: string[];
+  /**
+   * Only meaningful for a general-link arrival, which has no household yet.
+   * Ignored for an invited household: that one already has a name, and letting
+   * a link holder rewrite it would let one guest rename another's family.
+   */
+  householdName?: string | null;
 }
 
 export type SubmitRsvpResult =
-  | { ok: true; rsvp: typeof rsvps.$inferSelect; attendees: string[] }
-  | { ok: false; reason: "INVITATION_NOT_FOUND" };
+  | {
+      ok: true;
+      rsvp: typeof rsvps.$inferSelect;
+      attendees: string[];
+      /**
+       * Returned only to a general-link guest, who is the owner of the ad-hoc
+       * household by construction and has no other way to reach their answer
+       * again. An invited household's response token belongs to its owner and
+       * is never handed out here — holding the view link is not holding the
+       * credential.
+       */
+      responseToken: string | null;
+    }
+  | { ok: false; reason: "INVITATION_NOT_FOUND" }
+  | { ok: false; reason: RsvpRejection["code"]; message: string };
 
 /**
  * The write path for a household's answer.
@@ -31,11 +55,10 @@ export type SubmitRsvpResult =
  * 2. Attendees are rewritten wholesale inside the same transaction as the upsert,
  *    so a response is never visible with a half-replaced attendee list.
  *
- * Deliberately NOT here yet, and owned by the RSVP submission ticket: party-size
- * limits, status/party-size agreement, attendee-count agreement, the deadline
- * check in the event's time zone, and the published/cancelled check. When those
- * arrive they belong in `domain/` with `now` passed in as an argument, and this
- * function stays the only writer.
+ * Validation sits *around* the upsert, never inside it: every rule is decided
+ * before a single row is written, which is also why a refused answer leaves no
+ * ad-hoc household behind. `now` is a parameter — nothing here reads a global
+ * clock, so the deadline's boundary and DST cases are testable as arguments.
  */
 export async function submitRsvp(
   input: SubmitRsvpInput,
@@ -43,41 +66,66 @@ export async function submitRsvp(
 ): Promise<SubmitRsvpResult> {
   const db = getDb();
 
-  const [invitation] = await db
-    .select()
-    .from(invitations)
-    .where(
-      and(
-        eq(invitations.tokenHash, hashToken(input.invitationToken)),
-        isNull(invitations.revokedAt),
-      ),
-    )
-    .limit(1);
+  const resolved = await resolvePublicToken(input.invitationToken);
+  if (!resolved) return { ok: false, reason: "INVITATION_NOT_FOUND" };
 
+  const names = (input.attendeeNames ?? []).map((n) => n.trim()).filter(Boolean);
+
+  const validation = validateRsvp(
+    {
+      status: input.status,
+      partySize: input.partySize ?? null,
+      attendeeNames: names,
+    },
+    resolved.event,
+    now,
+  );
+  if (!validation.ok) {
+    return {
+      ok: false,
+      reason: validation.rejection.code,
+      message: validation.rejection.message,
+    };
+  }
+
+  // Only now that the answer is known to be acceptable does anything get
+  // created for a guest nobody listed.
+  let invitation = resolved.kind === "INVITATION" ? resolved.invitation : null;
+  let responseToken: string | null = null;
+  if (resolved.kind === "GENERAL_LINK") {
+    const household = await createAdHocHousehold(
+      resolved.event.id,
+      householdNameFor(input.householdName, names),
+    );
+    invitation = household.invitation;
+    responseToken = household.responseToken;
+  }
   if (!invitation) return { ok: false, reason: "INVITATION_NOT_FOUND" };
 
-  const names = input.attendeeNames ?? [];
+  const { partySize } = validation;
+  const message = input.message?.trim() || null;
+  const settled = invitation;
 
   return db.transaction(async (tx) => {
     const [rsvp] = await tx
       .insert(rsvps)
       .values({
-        eventId: invitation.eventId,
-        familyId: invitation.familyId,
-        invitationId: invitation.id,
+        eventId: settled.eventId,
+        familyId: settled.familyId,
+        invitationId: settled.id,
         status: input.status,
-        partySize: input.partySize ?? null,
-        message: input.message ?? null,
+        partySize,
+        message,
         createdAt: now,
         updatedAt: now,
       })
       .onConflictDoUpdate({
         target: [rsvps.eventId, rsvps.familyId],
         set: {
-          invitationId: invitation.id,
+          invitationId: settled.id,
           status: input.status,
-          partySize: input.partySize ?? null,
-          message: input.message ?? null,
+          partySize,
+          message,
           updatedAt: sql`now()`,
         },
       })
@@ -87,9 +135,25 @@ export async function submitRsvp(
     if (names.length > 0) {
       await tx
         .insert(rsvpAttendees)
-        .values(names.map((name) => ({ rsvpId: rsvp.id, name })));
+        .values(
+          // `position` is the guest's own order. Every row here shares one
+          // `created_at`, so without it the names come back shuffled.
+          names.map((name, position) => ({ rsvpId: rsvp.id, name, position })),
+        );
     }
 
-    return { ok: true as const, rsvp, attendees: names };
+    return { ok: true as const, rsvp, attendees: names, responseToken };
   });
+}
+
+/**
+ * What to call a household that introduced itself through a public link. The
+ * guest's own words first; otherwise the first name they listed, so the host's
+ * guest list reads as people rather than as a column of "Guest".
+ */
+function householdNameFor(given: string | null | undefined, names: string[]): string {
+  const trimmed = given?.trim();
+  if (trimmed) return trimmed;
+  if (names.length > 0) return `${names[0]}'s household`;
+  return "Guest household";
 }
