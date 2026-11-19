@@ -1,0 +1,28 @@
+# dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# next.js
+.next/
+out/
+build/
+next-env.d.ts
+
+# environment
+.env
+.env*.local
+
+# test / coverage
+coverage/
+*.tsbuildinfo
+
+# agent scratch space — ticket drafts, not source
+.scratch/
+
+# Word lock files
+~$*
+
+# os
+.DS_Store
+Thumbs.db
