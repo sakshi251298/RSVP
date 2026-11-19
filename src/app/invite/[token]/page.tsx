@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { notFound } from "next/navigation";
 import { publicInvitation } from "@/services/public-invitation";
 import { responseTokenView } from "@/services/rsvp-response";
 import {
@@ -73,20 +74,13 @@ export default async function InvitePage({
   const invitation =
     (await publicInvitation(token)) ?? (await responseTokenView(token));
 
-  if (!invitation) {
-    return (
-      <Shell>
-        <div className="card">
-          <h1>Invitation not found</h1>
-          <p>
-            This link doesn&apos;t open anything. It may have been withdrawn, or
-            it may have been copied incompletely — links sometimes break across
-            two lines in an email.
-          </p>
-        </div>
-      </Shell>
-    );
-  }
+  /**
+   * A link that opens nothing answers 404 — the status, not just the words.
+   * Rendering the apology with a 200 told every cache and crawler the page was
+   * fine, and told a token-guesser that something was there. The copy lives in
+   * `not-found.tsx`, which this hands over to.
+   */
+  if (!invitation) notFound();
 
   const { event } = invitation;
   const zone = event.timezone;

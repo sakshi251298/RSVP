@@ -1,10 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import DashboardPage from "@/app/host/events/[id]/dashboard/page";
 import { POST as SUBMIT } from "@/app/api/v1/public/invitations/[token]/rsvp/route";
 import { callJson } from "../helpers/call";
 import {
   createUser,
+  createSession,
   createFamily,
   createEvent,
   createInvitation,
@@ -19,13 +20,30 @@ import {
  * not break these; a missing number must.
  *
  * There is no login flow in this project by ruling, so the page authenticates
- * with the same bearer session the API uses, handed to it as a query parameter
- * until a real sign-in exists.
+ * with the same opaque session the API uses, carried in an HttpOnly cookie.
+ * The session here is real — a `sessions` row the factory inserted, looked up
+ * in the database on every render. The only thing stubbed is `next/headers`,
+ * which is Next's request-scoped cookie jar and exists nowhere outside a
+ * server request; the token in it is the host's genuine one, and an invalid
+ * one is refused by the same lookup the API uses.
  */
+const jar = vi.hoisted(() => ({ token: null as string | null }));
+
+vi.mock("next/headers", () => ({
+  cookies: async () => ({
+    get: (name: string) =>
+      name === "rsvp_session" && jar.token
+        ? { name, value: jar.token }
+        : undefined,
+  }),
+}));
+
 async function render(
   eventId: string,
-  search: Record<string, string>,
+  session: { token?: string } | Record<string, never>,
+  search: Record<string, string> = {},
 ): Promise<string> {
+  jar.token = "token" in session ? (session.token ?? null) : null;
   const element = await DashboardPage({
     params: Promise.resolve({ id: eventId }),
     searchParams: Promise.resolve(search),
@@ -119,16 +137,13 @@ describe("the host dashboard page", () => {
   it("narrows the list when the host filters or searches", async () => {
     const { host, event } = await scenario();
 
-    const onlyYes = await render(event.id, { token: host.token, status: "YES" });
+    const onlyYes = await render(event.id, { token: host.token }, { status: "YES" });
     expect(onlyYes).toContain("The Patels");
     expect(onlyYes).not.toContain("The Okonkwos");
     // The headcount is the event's, not the filter's: still 4 confirmed.
     expect(onlyYes).toMatch(/Confirmed[\s\S]{0,120}>4</);
 
-    const searched = await render(event.id, {
-      token: host.token,
-      q: "okonkwo",
-    });
+    const searched = await render(event.id, { token: host.token }, { q: "okonkwo" });
     expect(searched).toContain("The Okonkwos");
     expect(searched).not.toContain("The Patels");
   });
@@ -150,5 +165,27 @@ describe("the host dashboard page", () => {
     expect(await render(event.id, { token: host.token })).toContain(
       "The Patels",
     );
+  });
+
+  it("never puts the session credential into the page", async () => {
+    const { host, event } = await scenario();
+
+    const html = await render(event.id, { token: host.token }, { q: "patel" });
+
+    // Not in a link, not in a hidden field, not anywhere: the cookie carries
+    // it, and the filter form submits to a URL that holds no credential.
+    expect(html).not.toContain(host.token);
+    expect(html).not.toContain("token=");
+  });
+
+  it("refuses a session that has expired", async () => {
+    const { host, event } = await scenario();
+    const expired = await createSession(host.id, {
+      expiresAt: new Date(Date.now() - 1000),
+    });
+
+    const html = await render(event.id, { token: expired });
+    expect(html).not.toContain("The Patels");
+    expect(html.toLowerCase()).toContain("sign in");
   });
 });

@@ -1,10 +1,41 @@
+import { z } from "zod";
 import { getCurrentUser } from "@/auth/current-user";
-import { json, unauthorized, notFound } from "@/lib/http";
-import { getEvent } from "@/services/events";
+import { json, error, unauthorized, notFound } from "@/lib/http";
+import { getEvent, updateEvent } from "@/services/events";
+import { EVENT_STATUSES } from "@/db/schema";
+import { isValidTimeZone } from "@/domain/timezone";
 
 export const dynamic = "force-dynamic";
 
 type Ctx = { params: Promise<{ id: string }> };
+
+const isoDate = z
+  .string()
+  .datetime({ offset: true })
+  .transform((value) => new Date(value));
+
+/**
+ * Every field optional, because this is a partial update: an absent field is
+ * left alone, an explicit `null` clears it. Date ordering is not checked here —
+ * it depends on the fields that did not arrive, so the service judges the event
+ * as it will be.
+ */
+const eventPatchSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().max(5000).nullish(),
+  location: z.string().max(500).nullish(),
+  startsAt: isoDate.nullish(),
+  endsAt: isoDate.nullish(),
+  timezone: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(isValidTimeZone, { message: "Not a recognised IANA time zone name." })
+    .optional(),
+  rsvpDeadline: isoDate.nullish(),
+  maxPartySize: z.number().int().min(1).max(1000).nullish(),
+  status: z.enum(EVENT_STATUSES).optional(),
+});
 
 /**
  * Another host's event is reported as 404, not 403 — same reasoning as
@@ -17,6 +48,49 @@ export async function GET(request: Request, ctx: Ctx): Promise<Response> {
   const { id } = await ctx.params;
   const result = await getEvent(id, user.id);
   if (!result.ok) return notFound("Event");
+
+  return json(result.value);
+}
+
+/**
+ * Change an event, cancelling included — `{"status":"CANCELLED"}`.
+ *
+ * A cancellation is an ordinary field change rather than its own endpoint
+ * because it is an ordinary field: the event stays, its guests keep their
+ * links, and what a cancelled event refuses is decided where the refusals are
+ * enforced, not here. A host who was wrong, or whose plans came back together,
+ * sends `PUBLISHED` and the event is on again.
+ */
+export async function PATCH(request: Request, ctx: Ctx): Promise<Response> {
+  const user = await getCurrentUser(request);
+  if (!user) return unauthorized();
+
+  const { id } = await ctx.params;
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return error(400, "INVALID_JSON", "Request body must be JSON.");
+  }
+
+  const parsed = eventPatchSchema.safeParse(payload);
+  if (!parsed.success) {
+    return error(
+      422,
+      "VALIDATION_FAILED",
+      "The event details are not valid.",
+      parsed.error.flatten(),
+    );
+  }
+
+  const result = await updateEvent(id, user.id, parsed.data);
+  if (!result.ok) {
+    if (result.reason === "INVALID_DATES") {
+      return error(422, "VALIDATION_FAILED", result.message);
+    }
+    return notFound("Event");
+  }
 
   return json(result.value);
 }

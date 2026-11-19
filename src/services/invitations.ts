@@ -248,3 +248,49 @@ export async function listInvitations(
   }
   return { ok: true, value: views };
 }
+
+/**
+ * Withdraw an invitation.
+ *
+ * Revocation is a property of the invitation, not of each link it issued: both
+ * resolvers — `resolvePublicToken` for the household's view link and
+ * `resolveResponseToken` for the owner's response credential — already refuse a
+ * row whose `revoked_at` is set, and the response token's lookup joins through
+ * the invitation precisely so that one write closes both doors. Nothing is
+ * deleted: the host keeps the record that this household was invited and
+ * withdrawn, and `inviteFamily` can reinstate it.
+ *
+ * Idempotent, and deliberately so. A second DELETE is the host clicking twice,
+ * not an error, and it must not move the timestamp — the moment the link died
+ * is a fact about the first call. A 404 here would also be a poor answer: the
+ * invitation is still there, still revoked.
+ */
+export async function revokeInvitation(
+  eventId: string,
+  hostId: string,
+  invitationId: string,
+  now: Date = new Date(),
+): Promise<Found<InvitationView>> {
+  // Through the event, as every read in this module is: an invitation id on
+  // its own is not enough to reach an invitation.
+  const event = await hostedEvent(eventId, hostId);
+  if (!event) return { ok: false, reason: "NOT_FOUND" };
+
+  const [updated] = await getDb()
+    .update(invitations)
+    .set({ revokedAt: sql`coalesce(${invitations.revokedAt}, ${now})`, updatedAt: sql`now()` })
+    .where(
+      and(eq(invitations.id, invitationId), eq(invitations.eventId, eventId)),
+    )
+    .returning();
+
+  if (!updated) return { ok: false, reason: "NOT_FOUND" };
+
+  const [family] = await getDb()
+    .select({ name: families.name })
+    .from(families)
+    .where(eq(families.id, updated.familyId))
+    .limit(1);
+
+  return { ok: true, value: await toInvitationView(updated, family?.name ?? "") };
+}

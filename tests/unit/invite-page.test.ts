@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import InvitePage from "@/app/invite/[token]/page";
+import NotFound from "@/app/invite/[token]/not-found";
 import { deriveToken } from "@/lib/tokens";
 import { submitRsvp } from "@/services/submit-rsvp";
 import {
@@ -131,9 +132,25 @@ describe("the invitation page", () => {
     expect(html).not.toContain('value="MAYBE"');
   });
 
-  it("renders nothing identifying when the link matches nothing", async () => {
-    const html = await render("not-a-real-token");
+  /**
+   * A dead link answers 404, not 200. The page always rendered the right words
+   * and leaked nothing, but a 200 is the one status that says "this link is
+   * real" — to a crawler, to a cache, and to anyone probing tokens.
+   */
+  it("answers 404 when the link matches nothing", async () => {
+    await expect(render("not-a-real-token")).rejects.toSatisfy(
+      (thrown: unknown) =>
+        String((thrown as { digest?: string }).digest ?? "").includes("404"),
+    );
+  });
+
+  it("says so in words a guest can act on, and names nothing", async () => {
+    const { event } = await invitedHousehold();
+    const html = renderToStaticMarkup(NotFound());
+
     expect(html.toLowerCase()).toContain("not found");
+    expect(html).not.toContain(event.title);
+    expect(html).not.toContain(event.id);
   });
 });
 

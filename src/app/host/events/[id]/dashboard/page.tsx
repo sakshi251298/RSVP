@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { getCurrentUser } from "@/auth/current-user";
+import { currentUserFromCookieStore } from "@/auth/session-cookie";
 import { formatInTimeZone, timeZoneAbbreviation } from "@/domain/deadline";
 import {
   eventDashboard,
@@ -18,13 +18,13 @@ import { dashboardStyles } from "./styles";
  * them is built from — the page cannot show a total that disagrees with the
  * households it is showing, because they are the same read.
  *
- * **Authentication.** There is no login flow in this project by ruling, so the
- * page authenticates exactly as the API does: the bearer session that
- * `getCurrentUser` looks up, carried in the URL until a real sign-in exists.
- * That is a stand-in and is marked as one — a session token in a query string
- * lands in browser history and server logs. The page is `noindex` and
- * `no-referrer` so it is at least not handed onward by the browser, and swapping
- * this for a cookie is a change to these few lines and nothing else.
+ * **Authentication.** There is still no login flow in this project by ruling,
+ * so the page authenticates with the same opaque session the API takes — but
+ * it now reads it from an `HttpOnly` cookie, not from `?token=` in the query
+ * string. The query-string version put a live credential in browser history,
+ * in the server's access log and in every proxy between; this version is not
+ * in the URL at all and cannot be read by script on the page. The browser gets
+ * the cookie from `POST /api/v1/session`, once, presenting the bearer token.
  */
 
 export const dynamic = "force-dynamic";
@@ -141,14 +141,7 @@ export default async function DashboardPage({
     return value ?? null;
   };
 
-  const sessionToken = one("token");
-  const user = sessionToken
-    ? await getCurrentUser(
-        new Request("http://localhost/host", {
-          headers: { authorization: `Bearer ${sessionToken}` },
-        }),
-      )
-    : null;
+  const user = await currentUserFromCookieStore();
 
   if (!user) {
     return (
@@ -157,7 +150,7 @@ export default async function DashboardPage({
           <h1>Sign in to see this</h1>
           <p>
             This page shows a host their own guest list, so it needs to know who
-            you are. Open it from your own link.
+            you are. Your browser is not carrying a live session for this site.
           </p>
         </div>
       </Shell>
@@ -257,9 +250,6 @@ export default async function DashboardPage({
       <h2>Guest list</h2>
 
       <form className="controls" method="get">
-        {/* The session travels with the form, since it is how this page
-            authenticates for now. */}
-        <input type="hidden" name="token" value={sessionToken ?? ""} />
         <input
           type="search"
           name="q"
