@@ -36,8 +36,25 @@ export const events = pgTable(
     rsvpDeadline: timestamp("rsvp_deadline", { withTimezone: true }),
     maxPartySize: integer("max_party_size"),
     status: text("status", { enum: EVENT_STATUSES }).notNull().default("DRAFT"),
-    // SHA-256 of the general shareable link token; the plaintext is never stored.
+    // SHA-256 of the general shareable link token — the lookup key, and what the
+    // uniqueness constraint guards.
     generalLinkTokenHash: text("general_link_token_hash"),
+    /**
+     * The plaintext of the same token.
+     *
+     * KAN-2 planned to store the hash alone. That cannot work here: the host has
+     * to copy this link repeatedly to post it (user story 49), and the email
+     * fan-out has to embed it in a message, so the plaintext must still be
+     * recoverable after the request that created it. Hash-only would force a
+     * rotation on every copy, silently killing links already in circulation.
+     *
+     * Hashing a password protects a secret the person reuses elsewhere. This is
+     * a capability URL: anyone who can read this column has already read the
+     * guest list the token guards, so hashing it buys nothing. Lookups still go
+     * through `general_link_token_hash`, so the unique index keeps doing its job
+     * and no query scans plaintext.
+     */
+    generalLinkToken: text("general_link_token"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

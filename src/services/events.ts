@@ -1,0 +1,164 @@
+import { and, asc, eq, isNull } from "drizzle-orm";
+import { getDb } from "@/db/client";
+import { events, EVENT_STATUSES } from "@/db/schema";
+import { generateToken, hashToken } from "@/lib/tokens";
+
+/**
+ * The event record — deliberately thin.
+ *
+ * KAN-4 needs exactly enough of an event to hang an invitation on: who is
+ * hosting, what it is called, when it starts, in which time zone the RSVP
+ * deadline is judged, how large a party may be, and whether it is live. Event
+ * authoring — rich-text description, flyer upload, theming, publishing
+ * workflow — is Phase 2. The columns for those already exist in the baseline
+ * schema and are simply not written here.
+ *
+ * Like `services/families`, every function takes the calling user's id and
+ * scopes its own query by `host_id`. There is no unscoped read of an event in
+ * this module, so a future route cannot forget the check. Another host's event
+ * is reported as missing, not forbidden: confirming the id exists would already
+ * leak that somebody is hosting something.
+ */
+
+export type EventRow = typeof events.$inferSelect;
+export type EventStatus = (typeof EVENT_STATUSES)[number];
+
+export interface EventInput {
+  title: string;
+  startsAt?: Date | null;
+  endsAt?: Date | null;
+  timezone: string;
+  rsvpDeadline?: Date | null;
+  maxPartySize?: number | null;
+  status?: EventStatus;
+  location?: string | null;
+  description?: string | null;
+}
+
+export interface EventView {
+  id: string;
+  hostId: string;
+  /**
+   * The general shareable link's token — the second of KAN-4's two link kinds.
+   *
+   * Per-household invitation links suit a private gathering: each household
+   * gets its own, and one household cannot reach another's. The general link
+   * suits a community event the host posts publicly, where pre-listing every
+   * household is impossible. Both exist deliberately; a guest arriving through
+   * the general link becomes an ad-hoc household on submission (KAN-5), which
+   * is what keeps one-answer-per-household true for people nobody listed.
+   *
+   * Host-only field: it is returned by the host's own event reads, never by a
+   * public endpoint.
+   */
+  generalLinkToken: string | null;
+  title: string;
+  description: string | null;
+  location: string | null;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  timezone: string;
+  rsvpDeadline: Date | null;
+  maxPartySize: number | null;
+  status: EventStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type Found<T> = { ok: true; value: T } | { ok: false; reason: "NOT_FOUND" };
+
+const missing = { ok: false as const, reason: "NOT_FOUND" as const };
+
+export function toEventView(event: EventRow): EventView {
+  return {
+    id: event.id,
+    hostId: event.hostId,
+    generalLinkToken: event.generalLinkToken,
+    title: event.title,
+    description: event.description,
+    location: event.location,
+    startsAt: event.startsAt,
+    endsAt: event.endsAt,
+    timezone: event.timezone,
+    rsvpDeadline: event.rsvpDeadline,
+    maxPartySize: event.maxPartySize,
+    status: event.status,
+    createdAt: event.createdAt,
+    updatedAt: event.updatedAt,
+  };
+}
+
+/**
+ * The only way this module reaches an event: by id AND host, together. Shared
+ * with `services/invitations`, which must make the same check before it will
+ * create an invitation on an event.
+ */
+export async function hostedEvent(
+  eventId: string,
+  hostId: string,
+): Promise<EventRow | null> {
+  const [row] = await getDb()
+    .select()
+    .from(events)
+    .where(
+      and(
+        eq(events.id, eventId),
+        eq(events.hostId, hostId),
+        isNull(events.deletedAt),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * Every event gets its general link at creation. Issuing it eagerly, rather
+ * than on a later "enable sharing" call, means the host never has to think
+ * about which link kind exists — and it means a host who only ever posts
+ * publicly needs no invitation records at all.
+ */
+export async function createEvent(
+  hostId: string,
+  input: EventInput,
+): Promise<EventView> {
+  const generalLinkToken = generateToken();
+
+  const [event] = await getDb()
+    .insert(events)
+    .values({
+      hostId,
+      generalLinkToken,
+      generalLinkTokenHash: hashToken(generalLinkToken),
+      title: input.title,
+      description: input.description ?? null,
+      location: input.location ?? null,
+      startsAt: input.startsAt ?? null,
+      endsAt: input.endsAt ?? null,
+      timezone: input.timezone,
+      rsvpDeadline: input.rsvpDeadline ?? null,
+      maxPartySize: input.maxPartySize ?? null,
+      status: input.status ?? "DRAFT",
+    })
+    .returning();
+
+  return toEventView(event);
+}
+
+export async function listEvents(hostId: string): Promise<EventView[]> {
+  const rows = await getDb()
+    .select()
+    .from(events)
+    .where(and(eq(events.hostId, hostId), isNull(events.deletedAt)))
+    .orderBy(asc(events.createdAt), asc(events.id));
+
+  return rows.map(toEventView);
+}
+
+export async function getEvent(
+  eventId: string,
+  hostId: string,
+): Promise<Found<EventView>> {
+  const event = await hostedEvent(eventId, hostId);
+  if (!event) return missing;
+  return { ok: true, value: toEventView(event) };
+}

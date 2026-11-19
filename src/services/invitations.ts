@@ -1,0 +1,233 @@
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { getDb } from "@/db/client";
+import { families, familyMembers, invitations, rsvpTokens } from "@/db/schema";
+import { generateToken, hashToken } from "@/lib/tokens";
+import { hostedEvent } from "@/services/events";
+
+/**
+ * Household invitations: the join between an event and a household, plus the
+ * links that make it usable.
+ *
+ * Same discipline as `services/families` and `services/events` — every function
+ * takes the calling host's id and scopes its own query. Reaching an invitation
+ * here always goes through the event, and the event always goes through
+ * `hostedEvent(eventId, hostId)`, so there is no path in this module that
+ * returns an invitation belonging to an event the caller does not host. A route
+ * that forgot an ownership check would still not be able to read one.
+ *
+ * Two link kinds exist on purpose, and this module owns one of them:
+ *
+ *   - the **per-household invitation link** created here, for a private
+ *     gathering where the host knows who is coming; and
+ *   - the **general event link** issued with the event in `services/events`,
+ *     for a community event where pre-listing every household is impossible.
+ *
+ * KAN-5 builds the public side of both. This module stops at creating the
+ * records and handing the host the links.
+ */
+
+export type InvitationRow = typeof invitations.$inferSelect;
+
+/** A member the fan-out can reach, and one it cannot. */
+export interface MemberDelivery {
+  id: string;
+  name: string;
+  email: string | null;
+}
+
+/**
+ * Who in the household will actually hear about the event.
+ *
+ * This is the reporting half of the spec's rule that members without an email
+ * are *skipped and reported*, never silently dropped — the host sees the gap
+ * and can go and ask for an address. KAN-8 sends the mail; the split is
+ * computed here so the host can see it before a single message goes out.
+ */
+export interface DeliveryReport {
+  withEmail: MemberDelivery[];
+  withoutEmail: MemberDelivery[];
+}
+
+export interface InvitationView {
+  id: string;
+  eventId: string;
+  familyId: string;
+  familyName: string;
+  source: InvitationRow["source"];
+  /** The household's view link. Every member of the household holds this. */
+  invitationToken: string | null;
+  /** The owner's response credential. Deliberately not the same token. */
+  responseToken: string | null;
+  lastSentAt: Date | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+  members: DeliveryReport;
+}
+
+export type InviteResult =
+  | { ok: true; created: boolean; value: InvitationView }
+  | { ok: false; reason: "NOT_FOUND" }
+  | { ok: false; reason: "FAMILY_NOT_FOUND" }
+  | { ok: false; reason: "EVENT_CANCELLED" };
+
+export type Found<T> = { ok: true; value: T } | { ok: false; reason: "NOT_FOUND" };
+
+async function deliveryReport(familyId: string): Promise<DeliveryReport> {
+  const members = await getDb()
+    .select({
+      id: familyMembers.id,
+      name: familyMembers.name,
+      email: familyMembers.email,
+    })
+    .from(familyMembers)
+    .where(
+      and(eq(familyMembers.familyId, familyId), eq(familyMembers.isActive, true)),
+    )
+    .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id));
+
+  return {
+    withEmail: members.filter((m) => m.email !== null && m.email !== ""),
+    withoutEmail: members.filter((m) => m.email === null || m.email === ""),
+  };
+}
+
+/** The household's current, unrevoked response token, if it has one. */
+async function activeResponseToken(invitationId: string): Promise<string | null> {
+  const [row] = await getDb()
+    .select({ token: rsvpTokens.token })
+    .from(rsvpTokens)
+    .where(
+      and(
+        eq(rsvpTokens.invitationId, invitationId),
+        isNull(rsvpTokens.revokedAt),
+      ),
+    )
+    .orderBy(asc(rsvpTokens.createdAt))
+    .limit(1);
+  return row?.token ?? null;
+}
+
+async function toInvitationView(
+  invitation: InvitationRow,
+  familyName: string,
+): Promise<InvitationView> {
+  return {
+    id: invitation.id,
+    eventId: invitation.eventId,
+    familyId: invitation.familyId,
+    familyName,
+    source: invitation.source,
+    invitationToken: invitation.token,
+    responseToken: await activeResponseToken(invitation.id),
+    lastSentAt: invitation.lastSentAt,
+    revokedAt: invitation.revokedAt,
+    createdAt: invitation.createdAt,
+    members: await deliveryReport(invitation.familyId),
+  };
+}
+
+/**
+ * Invite one of the host's own households.
+ *
+ * Idempotent per household, and that is the point rather than a convenience:
+ * `UNIQUE(event_id, family_id)` makes the household the unit of invitation, so
+ * a second call is a *re-send*, not a second guest-list entry. It therefore
+ * keeps the existing token — a link already sitting in somebody's inbox must
+ * not stop working because the host clicked the button again — and only moves
+ * `last_sent_at`.
+ *
+ * It is one `insert ... on conflict do update`, so two hosts (or two clicks)
+ * racing cannot produce two invitations for one household. No read-then-write.
+ */
+export async function inviteFamily(
+  eventId: string,
+  hostId: string,
+  familyId: string,
+  now: Date = new Date(),
+): Promise<InviteResult> {
+  const event = await hostedEvent(eventId, hostId);
+  if (!event) return { ok: false, reason: "NOT_FOUND" };
+
+  // A cancelled event takes no new guests: nobody should be invited to
+  // something that is not happening.
+  if (event.status === "CANCELLED") {
+    return { ok: false, reason: "EVENT_CANCELLED" };
+  }
+
+  // The host may only invite households they own. Taking the id on trust would
+  // let one host attach another host's household — and its members' contact
+  // details — to their own event.
+  const [family] = await getDb()
+    .select({ id: families.id, name: families.name })
+    .from(families)
+    .where(and(eq(families.id, familyId), eq(families.ownerId, hostId)))
+    .limit(1);
+  if (!family) return { ok: false, reason: "FAMILY_NOT_FOUND" };
+
+  const token = generateToken();
+
+  const [invitation] = await getDb()
+    .insert(invitations)
+    .values({
+      eventId,
+      familyId,
+      token,
+      tokenHash: hashToken(token),
+      source: "HOST",
+      lastSentAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [invitations.eventId, invitations.familyId],
+      set: {
+        // Re-inviting a household the host had revoked reinstates it: an
+        // explicit invite is a clear instruction, and the alternative is a
+        // household that can never be invited again.
+        revokedAt: null,
+        lastSentAt: now,
+        updatedAt: sql`now()`,
+      },
+    })
+    .returning();
+
+  // `created` distinguishes a first invitation from a re-send so the route can
+  // answer 201 or 200. The returned row's own token tells us which happened:
+  // on conflict the stored token is the one the household already has.
+  const created = invitation.token === token;
+
+  if (created) {
+    const responseToken = generateToken();
+    await getDb().insert(rsvpTokens).values({
+      invitationId: invitation.id,
+      token: responseToken,
+      tokenHash: hashToken(responseToken),
+    });
+  }
+
+  return {
+    ok: true,
+    created,
+    value: await toInvitationView(invitation, family.name),
+  };
+}
+
+/** The host's guest list for one of their own events. */
+export async function listInvitations(
+  eventId: string,
+  hostId: string,
+): Promise<Found<InvitationView[]>> {
+  const event = await hostedEvent(eventId, hostId);
+  if (!event) return { ok: false, reason: "NOT_FOUND" };
+
+  const rows = await getDb()
+    .select({ invitation: invitations, familyName: families.name })
+    .from(invitations)
+    .innerJoin(families, eq(families.id, invitations.familyId))
+    .where(eq(invitations.eventId, eventId))
+    .orderBy(asc(invitations.createdAt), asc(invitations.id));
+
+  const views: InvitationView[] = [];
+  for (const row of rows) {
+    views.push(await toInvitationView(row.invitation, row.familyName));
+  }
+  return { ok: true, value: views };
+}

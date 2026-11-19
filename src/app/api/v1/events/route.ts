@@ -1,0 +1,73 @@
+import { z } from "zod";
+import { getCurrentUser } from "@/auth/current-user";
+import { json, error, unauthorized } from "@/lib/http";
+import { createEvent, listEvents } from "@/services/events";
+import { EVENT_STATUSES } from "@/db/schema";
+import { isValidTimeZone } from "@/domain/timezone";
+
+export const dynamic = "force-dynamic";
+
+/** ISO-8601 instant in, `Date` out. Nothing here accepts a naive local string. */
+const isoDate = z
+  .string()
+  .datetime({ offset: true })
+  .transform((value) => new Date(value));
+
+export const eventInputSchema = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    description: z.string().max(5000).nullish(),
+    location: z.string().max(500).nullish(),
+    startsAt: isoDate.nullish(),
+    endsAt: isoDate.nullish(),
+    timezone: z.string().trim().min(1).refine(isValidTimeZone, {
+      message: "Not a recognised IANA time zone name.",
+    }),
+    rsvpDeadline: isoDate.nullish(),
+    maxPartySize: z.number().int().min(1).max(1000).nullish(),
+    status: z.enum(EVENT_STATUSES).optional(),
+  })
+  .refine(
+    (v) => !v.startsAt || !v.rsvpDeadline || v.rsvpDeadline <= v.startsAt,
+    {
+      path: ["rsvpDeadline"],
+      // A deadline after the start would let someone answer an event already
+      // under way; the host almost certainly meant the other order.
+      message: "The RSVP deadline must not be after the event starts.",
+    },
+  )
+  .refine((v) => !v.startsAt || !v.endsAt || v.endsAt >= v.startsAt, {
+    path: ["endsAt"],
+    message: "The event cannot end before it starts.",
+  });
+
+export async function GET(request: Request): Promise<Response> {
+  const user = await getCurrentUser(request);
+  if (!user) return unauthorized();
+
+  return json({ events: await listEvents(user.id) });
+}
+
+export async function POST(request: Request): Promise<Response> {
+  const user = await getCurrentUser(request);
+  if (!user) return unauthorized();
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return error(400, "INVALID_JSON", "Request body must be JSON.");
+  }
+
+  const parsed = eventInputSchema.safeParse(payload);
+  if (!parsed.success) {
+    return error(
+      422,
+      "VALIDATION_FAILED",
+      "The event details are not valid.",
+      parsed.error.flatten(),
+    );
+  }
+
+  return json(await createEvent(user.id, parsed.data), 201);
+}
