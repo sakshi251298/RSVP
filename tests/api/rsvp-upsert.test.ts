@@ -16,8 +16,10 @@ async function invited() {
   const guest = await createUser();
   const event = await createEvent(host.id);
   const family = await createFamily(guest.id);
-  const { token } = await createInvitation(event.id, family.id);
-  return { event, family, token };
+  const { responseToken } = await createInvitation(event.id, family.id);
+  // The response credential, not the view link: only the household's owner may
+  // answer, and this is what they hold.
+  return { event, family, token: responseToken };
 }
 
 async function countRsvps(eventId: string, familyId: string) {
@@ -66,8 +68,8 @@ describe("POST /api/v1/public/invitations/{token}/rsvp — one response per hous
     expect(await countRsvps(event.id, family.id)).toBe(1);
   });
 
-  // The reason this stack was chosen. Two members of one household open the same
-  // link and submit at the same moment: a read-then-write loses this race and
+  // The reason this stack was chosen. The owner has the form open in two tabs
+  // and both submit at the same moment: a read-then-write loses this race and
   // leaves the host with two contradictory rows. The upsert against
   // UNIQUE(event_id, family_id) cannot.
   it("collapses two simultaneous submissions into exactly one row", async () => {

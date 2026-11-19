@@ -48,13 +48,19 @@ export async function POST(
     );
   }
 
-  const result = await submitRsvp(
-    { invitationToken: token, ...parsed.data },
-    new Date(),
-  );
+  const result = await submitRsvp({ token, ...parsed.data }, new Date());
 
   if (!result.ok) {
     if (result.reason === "INVITATION_NOT_FOUND") return notFound("Invitation");
+    /**
+     * 403, not 404: the link is real, and its holder may read the invitation
+     * with it. What they may not do is answer for the household — that power
+     * is the owner's response token alone, and saying so plainly is better
+     * than pretending the link is broken.
+     */
+    if (result.reason === "VIEW_LINK_CANNOT_SUBMIT") {
+      return error(403, result.reason, result.message);
+    }
     /**
      * Every broken rule is a 422 carrying its own code. A closed or cancelled
      * event is arguably a 409, but the guest's situation is identical in all of

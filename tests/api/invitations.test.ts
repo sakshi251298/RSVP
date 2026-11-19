@@ -278,12 +278,12 @@ describe("one household cannot reach another household's invitation", () => {
 
     expect(a.body.invitationToken).not.toBe(b.body.invitationToken);
 
-    // Observed through the one public endpoint that already resolves an
-    // invitation token (KAN-2's): the Shahs' link must answer for the Shahs
-    // and must not be able to speak for the Patels.
+    // Observed through the public write path: the Shahs' response credential
+    // must answer for the Shahs and must not be able to speak for the Patels.
+    // There is no id in the request to point anywhere else with.
     const submitted = await callJson(submitRsvp, {
-      url: `/api/v1/public/invitations/${b.body.invitationToken}/rsvp`,
-      params: { token: b.body.invitationToken },
+      url: `/api/v1/public/invitations/${b.body.responseToken}/rsvp`,
+      params: { token: b.body.responseToken },
       json: { status: "YES", partySize: 2 },
     });
     expect(submitted.status).toBe(200);

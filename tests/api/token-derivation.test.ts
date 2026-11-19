@@ -7,7 +7,7 @@ import {
   GET as listInvitations,
   POST as inviteFamily,
 } from "@/app/api/v1/events/[id]/invitations/route";
-import { POST as submitRsvp } from "@/app/api/v1/public/invitations/[token]/rsvp/route";
+import { GET as openInvitation } from "@/app/api/v1/public/invitations/[token]/route";
 import { getDb } from "@/db/client";
 import { invitations } from "@/db/schema";
 import {
@@ -64,11 +64,16 @@ function guestList(user: { token: string }, eventId: string) {
   });
 }
 
-function rsvpWith(token: string) {
-  return callJson(submitRsvp, {
-    url: `/api/v1/public/invitations/${token}/rsvp`,
+/**
+ * Whether a link still opens anything at all — the question every test in this
+ * file is really asking. It is deliberately the *view* endpoint: an invitation
+ * token admits its bearer to read, and submitting with it is refused outright
+ * (KAN-6), so a submission would no longer tell us whether the token resolves.
+ */
+function openWith(token: string) {
+  return callJson(openInvitation, {
+    url: `/api/v1/public/invitations/${token}`,
     params: { token },
-    json: { status: "YES", partySize: 2 },
   });
 }
 
@@ -222,7 +227,7 @@ describe("regenerating a link", () => {
 
     expect(status).toBe(200);
     expect(resent.invitationToken).toBe(invitation.invitationToken);
-    expect((await rsvpWith(invitation.invitationToken)).status).toBe(200);
+    expect((await openWith(invitation.invitationToken)).status).toBe(200);
   });
 });
 
@@ -231,7 +236,7 @@ describe("rotating and revoking a link", () => {
     const { invitation } = await hostWithInvitedFamily();
     const oldToken = invitation.invitationToken;
 
-    expect((await rsvpWith(oldToken)).status).toBe(200);
+    expect((await openWith(oldToken)).status).toBe(200);
 
     // Rotation is exactly this: bump the version and rewrite the lookup hash.
     // No new row, no new secret, and the token itself is never written down.
@@ -242,8 +247,8 @@ describe("rotating and revoking a link", () => {
       .where(eq(invitations.id, invitation.id));
 
     expect(rotated).not.toBe(oldToken);
-    expect((await rsvpWith(oldToken)).status).toBe(404);
-    expect((await rsvpWith(rotated)).status).toBe(200);
+    expect((await openWith(oldToken)).status).toBe(404);
+    expect((await openWith(rotated)).status).toBe(200);
   });
 
   it("does not resolve a revoked invitation", async () => {
@@ -254,6 +259,6 @@ describe("rotating and revoking a link", () => {
       .set({ revokedAt: new Date() })
       .where(eq(invitations.id, invitation.id));
 
-    expect((await rsvpWith(invitation.invitationToken)).status).toBe(404);
+    expect((await openWith(invitation.invitationToken)).status).toBe(404);
   });
 });
