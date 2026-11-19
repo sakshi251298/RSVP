@@ -4,6 +4,8 @@ import { getDb } from "@/db/client";
 import { families, familyMembers, invitations, rsvpTokens } from "@/db/schema";
 import { deriveToken, hashToken } from "@/lib/tokens";
 import { hostedEvent } from "@/services/events";
+import { fanOutInvitation } from "@/services/invitation-fanout";
+import type { FanOutReport } from "@/services/invitation-fanout";
 
 /**
  * Household invitations: the join between an event and a household, plus the
@@ -65,8 +67,15 @@ export interface InvitationView {
   members: DeliveryReport;
 }
 
+/**
+ * What the host gets back from an invite: the invitation, plus the truth about
+ * who was actually reached. `delivery` is the fan-out's report — who was
+ * emailed, with which link, and who was skipped for want of an address.
+ */
+export type InvitedView = InvitationView & { delivery: FanOutReport };
+
 export type InviteResult =
-  | { ok: true; created: boolean; value: InvitationView }
+  | { ok: true; created: boolean; value: InvitedView }
   | { ok: false; reason: "NOT_FOUND" }
   | { ok: false; reason: "FAMILY_NOT_FOUND" }
   | { ok: false; reason: "EVENT_CANCELLED" };
@@ -220,11 +229,27 @@ export async function inviteFamily(
       });
   }
 
-  return {
-    ok: true,
-    created,
-    value: await toInvitationView(invitation, family.name),
-  };
+  const view = await toInvitationView(invitation, family.name);
+
+  // The mail goes out *after* the invitation and its response token exist, and
+  // from the derived tokens the host is about to be shown — so what lands in an
+  // inbox is the same link the dashboard offers, not a second generation of it.
+  // A re-send sends again on purpose: that is what the host asked for.
+  const delivery = await fanOutInvitation({
+    eventId: event.id,
+    eventTitle: event.title,
+    hostId,
+    familyId: family.id,
+    familyName: family.name,
+    invitationToken: view.invitationToken ?? deriveToken(
+      "invitation",
+      invitation.id,
+      invitation.tokenVersion,
+    ),
+    responseToken: view.responseToken,
+  });
+
+  return { ok: true, created, value: { ...view, delivery } };
 }
 
 /** The host's guest list for one of their own events. */
