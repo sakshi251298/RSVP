@@ -29,6 +29,13 @@
       "when": 1795070165548,
       "tag": "0003_attendee_position",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796068298907,
+      "tag": "0004_user_password_hash",
+      "breakpoints": true
     }
   ]
 }
