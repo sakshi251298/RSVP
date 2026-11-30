@@ -1,0 +1,238 @@
+@import "tailwindcss";
+
+/*
+ * ============================================================================
+ * THE DESIGN TOKENS. All of them. This is the only file that names a colour.
+ * ============================================================================
+ *
+ * Read this before adding any styling anywhere in the app.
+ *
+ * There are three layers and they are not interchangeable:
+ *
+ *   1. RAW VALUES — the `:root` block below. Literal colours, in oklch. This
+ *      is the palette. Changing the app's look means editing these ~25 lines
+ *      and nothing else; that is the whole point of the arrangement.
+ *
+ *   2. SEMANTIC NAMES — `--background`, `--primary`, `--muted-foreground`.
+ *      Also in `:root`, and the only names the rest of the app is allowed to
+ *      know. They say what a colour is *for*, not what it looks like, which is
+ *      why the same name can hold a different value in dark mode.
+ *
+ *   3. UTILITIES — the `@theme inline` block maps each semantic name into
+ *      Tailwind's `--color-*` namespace, which is what generates `bg-primary`,
+ *      `text-muted-foreground`, `border-border` and so on.
+ *
+ * The `inline` on `@theme` is load-bearing. Without it Tailwind resolves
+ * `var(--primary)` once, at build time, and both dark mode and the per-event
+ * accent (see `src/lib/event-theme.ts`) stop working — the utility would be
+ * frozen to the light value. With it, the utility emits `var(--primary)`
+ * verbatim and the cascade decides, at runtime, per subtree.
+ *
+ * RULES FOR LATER TICKETS
+ *
+ *   - Never write a hex, rgb() or oklch() literal outside the `:root` blocks.
+ *     If you need a colour that is not here, add a semantic token here first.
+ *   - Never write an arbitrary value for a token that exists: `bg-[#fff]` and
+ *     `rounded-[12px]` are both wrong; `bg-card` and `rounded-lg` are right.
+ *   - Spacing is the `--spacing` step. `p-4`, `gap-6`. No `p-[17px]`.
+ *   - Type comes from the scale: `text-sm` … `text-3xl`, each of which carries
+ *     its own line-height. Do not pair a `text-*` with a hand-picked
+ *     `leading-*` unless you genuinely mean to override the scale.
+ *   - Dark mode needs no work from you. Use semantic tokens and it follows.
+ */
+
+:root {
+  /* ---- Colour: light -------------------------------------------------- */
+  /* Warm paper rather than pure white; carried over from the hand-written
+     styles this system replaces, so the conversion is not a visual shock. */
+  --background: oklch(0.967 0.003 85);
+  --foreground: oklch(0.21 0 0);
+
+  --card: oklch(1 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(1 0 0);
+  --popover-foreground: var(--foreground);
+
+  /* The brand accent. A per-event `theme_color` overrides exactly this pair
+     (plus --ring) on a subtree; everything else stays put. */
+  --primary: oklch(0.52 0.168 300);
+  --primary-foreground: oklch(0.985 0 0);
+
+  --secondary: oklch(0.93 0.005 85);
+  --secondary-foreground: oklch(0.28 0 0);
+
+  /* `muted` is a surface; `muted-foreground` is secondary text. They are not
+     a contrast pair — muted-foreground is sized to read on --background. */
+  --muted: oklch(0.93 0.005 85);
+  --muted-foreground: oklch(0.49 0.008 85);
+
+  --accent: oklch(0.93 0.005 85);
+  --accent-foreground: oklch(0.28 0 0);
+
+  --destructive: oklch(0.52 0.19 25);
+  --destructive-foreground: oklch(0.985 0 0);
+
+  /* RSVP answers are the one place this app really needs a traffic light:
+     YES / NO / MAYBE badges on the host dashboard (KAN-21). */
+  --success: oklch(0.52 0.13 150);
+  --success-foreground: oklch(0.985 0 0);
+  --warning: oklch(0.72 0.14 75);
+  --warning-foreground: oklch(0.21 0 0);
+
+  --border: oklch(0.89 0.007 85);
+  --input: oklch(0.89 0.007 85);
+  --ring: var(--primary);
+
+  /* ---- Radius ---------------------------------------------------------- */
+  /* One number. The rest are derived from it, so a rounder or squarer app is
+     a one-line change. */
+  --radius: 0.75rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* ---- Colour: dark -------------------------------------------------- */
+    /* Not an inversion. Dark surfaces are lifted off pure black and the
+       accent is lightened, because the light-mode accent fails contrast
+       against a dark background. */
+    --background: oklch(0.17 0.005 285);
+    --foreground: oklch(0.95 0.002 285);
+
+    --card: oklch(0.22 0.006 285);
+    --card-foreground: var(--foreground);
+    --popover: oklch(0.22 0.006 285);
+    --popover-foreground: var(--foreground);
+
+    --primary: oklch(0.72 0.14 300);
+    --primary-foreground: oklch(0.17 0.005 285);
+
+    --secondary: oklch(0.28 0.007 285);
+    --secondary-foreground: oklch(0.95 0.002 285);
+
+    --muted: oklch(0.28 0.007 285);
+    --muted-foreground: oklch(0.69 0.01 285);
+
+    --accent: oklch(0.28 0.007 285);
+    --accent-foreground: oklch(0.95 0.002 285);
+
+    --destructive: oklch(0.63 0.19 25);
+    --destructive-foreground: oklch(0.17 0.005 285);
+
+    --success: oklch(0.68 0.14 150);
+    --success-foreground: oklch(0.17 0.005 285);
+    --warning: oklch(0.78 0.14 75);
+    --warning-foreground: oklch(0.17 0.005 285);
+
+    --border: oklch(0.32 0.008 285);
+    --input: oklch(0.34 0.008 285);
+    --ring: var(--primary);
+  }
+}
+
+@theme inline {
+  /* ---- Colour utilities ------------------------------------------------ */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* ---- Radius utilities ------------------------------------------------ */
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* ---- Type ------------------------------------------------------------ */
+  /* System fonts on purpose. Most guests open an invitation from a messaging
+     app on a phone on a bad connection; a web font is a render-blocking
+     round trip for a page whose job is to be read immediately. */
+  --font-sans:
+    system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* A six-step scale with line-heights baked in. If a design needs a seventh
+     step, add it here rather than reaching for an arbitrary value. */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.5;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.5;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.45;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.3;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 1.2;
+  --text-3xl: 2.25rem;
+  --text-3xl--line-height: 1.15;
+
+  /* ---- Motion ---------------------------------------------------------- */
+  /* Two animations, both for the dialog. Declared here rather than pulling in
+     an animation plugin: shadcn's components want `animate-*` utilities and
+     these are the only two this app's eight components actually use. */
+  --animate-overlay-in: overlay-in 150ms ease-out;
+  --animate-content-in: content-in 150ms ease-out;
+
+  /* ---- Spacing --------------------------------------------------------- */
+  /* One step; every `p-*`, `m-*`, `gap-*` is a multiple of it. Stated
+     explicitly rather than left to Tailwind's default so that it is visibly
+     a decision this project made. */
+  --spacing: 0.25rem;
+}
+
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes content-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    /* 16px inputs are not enough on their own: iOS Safari zooms on focus
+       unless the computed size is >= 16px, which the `--text-base` default
+       guarantees. Keep it that way. */
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+}
