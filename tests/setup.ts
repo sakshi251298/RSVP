@@ -18,6 +18,18 @@ export let outbox = new FakeEmailSender();
 process.env.DATABASE_URL = inject("dbUrl");
 process.env.DB_SCHEMA = inject("dbSchema");
 
+/**
+ * The suite models a deployment behind one reverse proxy, which is what the
+ * `ip:` option on the request helper means: the address it sends is the one a
+ * trusted proxy would have appended. Without this the default applies — 0 hops,
+ * `x-forwarded-for` ignored, every caller in one bucket — and the tests that
+ * prove the per-IP bucket is independent of the per-token bucket would be
+ * testing nothing.
+ *
+ * Tests about `clientIp` itself set this per case and restore it.
+ */
+process.env.TRUSTED_PROXY_HOPS = "1";
+
 beforeEach(async () => {
   await resetDb();
   outbox = new FakeEmailSender();

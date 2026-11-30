@@ -61,9 +61,19 @@ describe("the caller's address", () => {
   const ipOf = (headers: Record<string, string>) =>
     clientIp(new Request("http://localhost/x", { headers }));
 
-  it("is the original client, not the last proxy hop", () => {
+  /**
+   * This suite runs with TRUSTED_PROXY_HOPS=1 (see tests/setup.ts), so the
+   * rightmost entry is the one a trusted proxy appended.
+   *
+   * This case used to read the *first* entry, under the heading "the original
+   * client, not the last proxy hop". That entry is the client's own input: a
+   * caller rotating the header got a fresh bucket per request, so the per-IP
+   * limit never tripped. tests/unit/trusted-proxy.test.ts covers the setting in
+   * full.
+   */
+  it("is the entry the trusted proxy appended, not the one the client chose", () => {
     expect(ipOf({ "x-forwarded-for": "203.0.113.7, 70.41.3.18, 150.172.238.178" }))
-      .toBe("203.0.113.7");
+      .toBe("150.172.238.178");
   });
 
   it("falls back to one shared bucket when there is no address at all", () => {
