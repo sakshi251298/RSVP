@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { json, error, notFound } from "@/lib/http";
-import { checkPublicWrite, rateLimited } from "@/lib/rate-limit";
+import { checkPublicWriteAsync, rateLimited } from "@/lib/rate-limit";
 import { RSVP_STATUSES } from "@/db/schema";
 import { submitRsvp } from "@/services/submit-rsvp";
 import {
@@ -53,7 +53,7 @@ export async function PATCH(
 
   // Same guard as the submit endpoint, and for the same reason: this is a
   // write reachable with a link alone.
-  const allowance = checkPublicWrite(request, token);
+  const allowance = await checkPublicWriteAsync(request, token);
   if (!allowance.ok) return rateLimited(allowance.retryAfterSeconds);
 
   // Only a response token edits an existing answer. An event's general link
