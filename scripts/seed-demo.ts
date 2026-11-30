@@ -1,0 +1,156 @@
+/**
+ * Dev-only: a household-shaped demo you can actually click through.
+ *
+ * Unlike `seed-preview`, which inserts rows directly, everything here goes
+ * through the real services — so the response tokens, the invitation records
+ * and the fan-out all exist exactly as they would in use. That matters: a
+ * directly-inserted invitation has no `rsvp_tokens` row, and the household it
+ * belongs to therefore cannot answer at all, because the view link is refused
+ * by design.
+ *
+ * Run: pnpm exec tsx --env-file=.env scripts/seed-demo.ts
+ */
+import { getDb, closeDb } from "@/db/client";
+import { users, sessions } from "@/db/schema";
+import { deriveToken, hashToken } from "@/lib/tokens";
+import { createEvent } from "@/services/events";
+import { createFamily, addMember } from "@/services/families";
+import { inviteFamily } from "@/services/invitations";
+import { submitRsvp } from "@/services/submit-rsvp";
+
+const BASE = process.env.DEMO_BASE_URL ?? "http://127.0.0.1:3100";
+const db = getDb();
+
+// ---- the host -------------------------------------------------------------
+const [host] = await db
+  .insert(users)
+  .values({ email: `demo-host-${Date.now()}@example.test`, displayName: "Priya Raman" })
+  .returning();
+
+const sessionToken = deriveToken("rsvp", crypto.randomUUID(), 1); // opaque, 43 chars
+await db.insert(sessions).values({
+  userId: host.id,
+  tokenHash: hashToken(sessionToken),
+  expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+});
+
+// ---- the event ------------------------------------------------------------
+const event = await createEvent(host.id, {
+  title: "Diwali at the Ramans",
+  description: "Dinner, fireworks in the garden, and far too many sweets.",
+  location: "41 Linden Street, Oak Park",
+  startsAt: new Date(Date.now() + 21 * 24 * 60 * 60 * 1000),
+  endsAt: null,
+  timezone: "America/Chicago",
+  rsvpDeadline: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+  maxPartySize: 8,
+  status: "PUBLISHED",
+});
+
+// ---- households -----------------------------------------------------------
+const households: { name: string; members: [string, string | null, string][] }[] = [
+  {
+    name: "The Patels",
+    members: [
+      ["Sakshi Patel", "sakshi@example.test", "SPOUSE"],
+      ["Jatin Patel", "jatin@example.test", "SPOUSE"],
+      ["Aarav Patel", null, "CHILD"],
+      ["Meera Patel", null, "CHILD"],
+    ],
+  },
+  {
+    name: "The Okonkwos",
+    members: [
+      ["Chidi Okonkwo", "chidi@example.test", "OTHER"],
+      ["Ngozi Okonkwo", "ngozi@example.test", "SPOUSE"],
+    ],
+  },
+  {
+    name: "The Lindqvists",
+    members: [
+      ["Elsa Lindqvist", "elsa@example.test", "OTHER"],
+      ["Nils Lindqvist", null, "PARENT"],
+      ["Astrid Lindqvist", null, "CHILD"],
+    ],
+  },
+  {
+    name: "The Garcias",
+    members: [["Luis Garcia", "luis@example.test", "OTHER"]],
+  },
+];
+
+const invited: { name: string; viewToken: string; responseToken: string }[] = [];
+
+for (const spec of households) {
+  const family = await createFamily(host.id, spec.name);
+  for (const [name, email, relationship] of spec.members) {
+    await addMember(family.id, host.id, { name, email, phone: null, relationship });
+  }
+
+  const result = await inviteFamily(event.id, host.id, family.id);
+  if (!result.ok) throw new Error(`invite failed for ${spec.name}: ${result.reason}`);
+
+  // The view already carries both credentials, derived rather than stored.
+  const { invitationToken, responseToken } = result.value;
+  if (!invitationToken || !responseToken) {
+    throw new Error(`invite for ${spec.name} returned no tokens`);
+  }
+  invited.push({ name: spec.name, viewToken: invitationToken, responseToken });
+}
+
+// ---- a few answers, so the dashboard has something to show ----------------
+// The Patels are left unanswered on purpose: the "pending" row is the one the
+// host chases, and an empty dashboard would not show it.
+await submitRsvp({
+  token: invited[1].responseToken,
+  status: "YES",
+  partySize: 2,
+  attendeeNames: ["Chidi Okonkwo", "Ngozi Okonkwo"],
+  message: "Bringing jollof. Non-negotiable.",
+});
+
+await submitRsvp({
+  token: invited[2].responseToken,
+  status: "MAYBE",
+  partySize: 3,
+  attendeeNames: [],
+  message: "Depends whether Astrid's match is rescheduled.",
+});
+
+await submitRsvp({
+  token: invited[3].responseToken,
+  status: "NO",
+  partySize: 0,
+  attendeeNames: [],
+  message: "Away that week — have a wonderful evening!",
+});
+
+// ---- what to click --------------------------------------------------------
+const line = "─".repeat(72);
+console.log(`\n${line}`);
+console.log("  HOST DASHBOARD  (sets the session cookie, then redirects)");
+console.log(line);
+console.log(
+  `  ${BASE}/api/v1/dev/session?token=${sessionToken}` +
+    `&to=${encodeURIComponent(`/host/events/${event.id}/dashboard`)}`,
+);
+
+console.log(`\n${line}`);
+console.log("  GUEST — the Patels, who have not answered yet");
+console.log(line);
+console.log(`  answer as the owner : ${BASE}/invite/${invited[0].responseToken}`);
+console.log(`  a member's view link: ${BASE}/invite/${invited[0].viewToken}`);
+console.log("    (the view link shows the invitation but cannot answer — by design)");
+
+console.log(`\n${line}`);
+console.log("  GUEST — the Okonkwos, who said YES to 2 (edit to see the headcount move)");
+console.log(line);
+console.log(`  ${BASE}/invite/${invited[1].responseToken}`);
+
+console.log(`\n${line}`);
+console.log("  ANYONE — the general event link (creates an ad-hoc household)");
+console.log(line);
+console.log(`  ${BASE}/invite/${deriveToken("event-general", event.id, 1)}`);
+console.log(`\n  event id: ${event.id}\n`);
+
+await closeDb();
