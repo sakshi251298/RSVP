@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getCurrentUser } from "@/auth/current-user";
-import { json, error, unauthorized, notFound } from "@/lib/http";
+import { badId, json, error, unauthorized, notFound } from "@/lib/http";
 import { getEvent, updateEvent } from "@/services/events";
 import { EVENT_STATUSES } from "@/db/schema";
 import { isValidTimeZone } from "@/domain/timezone";
@@ -46,6 +46,8 @@ export async function GET(request: Request, ctx: Ctx): Promise<Response> {
   if (!user) return unauthorized();
 
   const { id } = await ctx.params;
+  const bad = badId({ id }, "Event");
+  if (bad) return bad;
   const result = await getEvent(id, user.id);
   if (!result.ok) return notFound("Event");
 
@@ -66,6 +68,8 @@ export async function PATCH(request: Request, ctx: Ctx): Promise<Response> {
   if (!user) return unauthorized();
 
   const { id } = await ctx.params;
+  const bad = badId({ id }, "Event");
+  if (bad) return bad;
 
   let payload: unknown;
   try {

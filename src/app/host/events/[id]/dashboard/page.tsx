@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { currentUserFromCookieStore } from "@/auth/session-cookie";
+import { isUuid } from "@/lib/http";
 import { formatInTimeZone, timeZoneAbbreviation } from "@/domain/deadline";
 import {
   eventDashboard,
@@ -168,10 +169,16 @@ export default async function DashboardPage({
         ) as StatusFilter[])
     : null;
 
-  const result = await eventDashboard(id, user.id, {
-    query,
-    statuses: statuses && statuses.length > 0 ? statuses : null,
-  });
+  // A malformed id would reach `eventDashboard` as a `uuid` literal and raise
+  // 22P02 — here an error screen rather than a 500 body. It is a bad link, and
+  // it reads as the same "not found" an absent event gets, for the same reason
+  // the API answers 404: the shape of an id is not worth confirming.
+  const result = isUuid(id)
+    ? await eventDashboard(id, user.id, {
+        query,
+        statuses: statuses && statuses.length > 0 ? statuses : null,
+      })
+    : ({ ok: false as const });
 
   // A host who does not host this event is told nothing about it — not its
   // title, not that it exists.

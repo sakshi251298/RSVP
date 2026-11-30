@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getCurrentUser } from "@/auth/current-user";
-import { json, error, unauthorized, notFound } from "@/lib/http";
+import { badId, json, error, unauthorized, notFound } from "@/lib/http";
 import { removeMember, updateMember } from "@/services/families";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +32,8 @@ export async function PATCH(request: Request, ctx: Ctx): Promise<Response> {
   if (!user) return unauthorized();
 
   const { id, memberId } = await ctx.params;
+  const bad = badId({ id, memberId }, "Member");
+  if (bad) return bad;
 
   let payload: unknown;
   try {
@@ -68,6 +70,8 @@ export async function DELETE(request: Request, ctx: Ctx): Promise<Response> {
   if (!user) return unauthorized();
 
   const { id, memberId } = await ctx.params;
+  const bad = badId({ id, memberId }, "Member");
+  if (bad) return bad;
   const result = await removeMember(id, memberId, user.id);
   if (!result.ok) return notFound("Member");
 
