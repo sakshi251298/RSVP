@@ -120,25 +120,34 @@ export async function submitRsvp(
     };
   }
 
-  // Only now that the answer is known to be acceptable does anything get
-  // created for a guest nobody listed.
-  let invitation = resolved.kind === "RESPONSE" ? resolved.invitation : null;
-  let responseToken: string | null = null;
-  if (resolved.kind === "GENERAL_LINK") {
-    const household = await createAdHocHousehold(
-      resolved.event.id,
-      householdNameFor(input.householdName, names),
-    );
-    invitation = household.invitation;
-    responseToken = household.responseToken;
+  if (resolved.kind !== "GENERAL_LINK" && !resolved.invitation) {
+    return { ok: false, reason: "INVITATION_NOT_FOUND" };
   }
-  if (!invitation) return { ok: false, reason: "INVITATION_NOT_FOUND" };
 
   const { partySize } = validation;
   const message = input.message?.trim() || null;
-  const settled = invitation;
 
   return db.transaction(async (tx) => {
+    // Only now that the answer is known to be acceptable does anything get
+    // created for a guest nobody listed — and it is created *inside this
+    // transaction*, so the household and the answer that caused it commit
+    // together or not at all. Committing the household first left a phantom
+    // on the host's dashboard for every failed attempt.
+    let responseToken: string | null = null;
+    let settled = resolved.kind === "RESPONSE" ? resolved.invitation : null;
+    if (resolved.kind === "GENERAL_LINK") {
+      const household = await createAdHocHousehold(
+        tx,
+        resolved.event.id,
+        householdNameFor(input.householdName, names),
+      );
+      settled = household.invitation;
+      responseToken = household.responseToken;
+    }
+    // Unreachable: the only kind without an invitation creates one just above,
+    // and INVITATION was refused before the transaction opened.
+    if (!settled) throw new Error("submitRsvp: no invitation to write against");
+
     const [rsvp] = await tx
       .insert(rsvps)
       .values({
