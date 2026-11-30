@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import {
   families,
@@ -261,10 +261,24 @@ export type RemoveMemberOutcome =
  * they stop counting toward future invitations and stay intelligible in past
  * ones.
  *
- * "Referenced by an RSVP" is matched on the attendee name within the household's
- * own responses. There is no FK from `rsvp_attendees` to `family_members` —
- * attendees are free text so ad-hoc households can name people who are not
- * members at all — so the name is the only link available.
+ * "Referenced by an RSVP" is decided on `rsvp_attendees.family_member_id`,
+ * which the submit path populates from the answering household's active
+ * members. It is identity, not spelling, and both directions of that matter in
+ * a product about families:
+ *
+ *   - two members called "Ravi Patel" are the normal case, not a corner one,
+ *     and deleting the namesake the RSVP never counted must not retire the one
+ *     it did; and
+ *   - a member who was counted and has since been renamed is still part of the
+ *     historical record, even though their row no longer spells what the RSVP
+ *     says.
+ *
+ * The FK is nullable because attendees are free text: an ad-hoc household has
+ * no members, and any household may name a cousin who is not on its list. A
+ * name match is kept as a *fallback*, and only for rows whose
+ * `family_member_id` is null — rows written before the column was populated.
+ * Scoping the fallback that way is what makes it safe: a row that knows which
+ * member it means is never second-guessed by its spelling.
  */
 export async function removeMember(
   familyId: string,
@@ -279,7 +293,16 @@ export async function removeMember(
     .from(rsvpAttendees)
     .innerJoin(rsvps, eq(rsvps.id, rsvpAttendees.rsvpId))
     .where(
-      and(eq(rsvps.familyId, familyId), eq(rsvpAttendees.name, member.name)),
+      and(
+        eq(rsvps.familyId, familyId),
+        or(
+          eq(rsvpAttendees.familyMemberId, memberId),
+          and(
+            isNull(rsvpAttendees.familyMemberId),
+            eq(rsvpAttendees.name, member.name),
+          ),
+        ),
+      ),
     )
     .limit(1);
 

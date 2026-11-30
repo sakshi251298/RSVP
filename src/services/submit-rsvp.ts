@@ -1,6 +1,6 @@
-import { eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { rsvpAttendees, rsvps } from "@/db/schema";
+import { familyMembers, rsvpAttendees, rsvps } from "@/db/schema";
 import { validateRsvp } from "@/domain/rsvp-validation";
 import type { RsvpRejection } from "@/domain/rsvp-validation";
 import {
@@ -165,17 +165,67 @@ export async function submitRsvp(
 
     await tx.delete(rsvpAttendees).where(eq(rsvpAttendees.rsvpId, rsvp.id));
     if (names.length > 0) {
-      await tx
-        .insert(rsvpAttendees)
-        .values(
-          // `position` is the guest's own order. Every row here shares one
-          // `created_at`, so without it the names come back shuffled.
-          names.map((name, position) => ({ rsvpId: rsvp.id, name, position })),
-        );
+      const claim = await memberClaimer(tx, settled.familyId);
+      await tx.insert(rsvpAttendees).values(
+        // `position` is the guest's own order. Every row here shares one
+        // `created_at`, so without it the names come back shuffled.
+        names.map((name, position) => ({
+          rsvpId: rsvp.id,
+          name,
+          position,
+          familyMemberId: claim(name),
+        })),
+      );
     }
 
     return { ok: true as const, rsvp, attendees: names, responseToken };
   });
+}
+
+/**
+ * Resolve attendee names to the household's own members, once per submission.
+ *
+ * Returns a function that takes a name and gives back the id of an active
+ * member it belongs to, or null. Each member is handed out **at most once**:
+ * two attendee rows reading "Ravi Patel" in a household with a father and a son
+ * of that name claim the two of them, not the same row twice. A third would get
+ * null — a plus-one who happens to share the name is not a member.
+ *
+ * Null is the ordinary case, not a failure. An ad-hoc household has no members
+ * at all, and any household may name a cousin who is not on its list. The
+ * column is nullable precisely so those rows are expressible.
+ *
+ * Inactive members are not candidates: a retired member is not counted toward
+ * a new answer, which is the whole point of retiring them.
+ *
+ * Matching is on the exact trimmed name, which is what the household typed and
+ * what the host reads back. It is a convenience link, not an authority: the
+ * guest is never asked to identify members, so a name that does not line up
+ * simply leaves the row unlinked.
+ */
+async function memberClaimer(
+  tx: Pick<ReturnType<typeof getDb>, "select">,
+  familyId: string,
+): Promise<(name: string) => string | null> {
+  const members = await tx
+    .select({ id: familyMembers.id, name: familyMembers.name })
+    .from(familyMembers)
+    .where(
+      and(eq(familyMembers.familyId, familyId), eq(familyMembers.isActive, true)),
+    )
+    // Oldest first, so which namesake a single attendee row claims is stable
+    // across retries rather than left to the planner.
+    .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id));
+
+  const byName = new Map<string, string[]>();
+  for (const member of members) {
+    const key = member.name.trim();
+    const queue = byName.get(key);
+    if (queue) queue.push(member.id);
+    else byName.set(key, [member.id]);
+  }
+
+  return (name) => byName.get(name.trim())?.shift() ?? null;
 }
 
 /**
