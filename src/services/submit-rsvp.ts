@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { familyMembers, rsvpAttendees, rsvps } from "@/db/schema";
 import { validateRsvp } from "@/domain/rsvp-validation";
@@ -167,7 +167,12 @@ export async function submitRsvp(
           status: input.status,
           partySize,
           message,
-          updatedAt: sql`now()`,
+          // The injected clock, exactly as the insert above uses it — not SQL
+          // `now()`. Two clocks on one row meant that with app/database skew,
+          // or any caller passing an explicit `now`, an edit could record
+          // `updated_at` earlier than `created_at`. The dashboard shows this
+          // column to the host as "when they answered".
+          updatedAt: now,
         },
       })
       .returning();
