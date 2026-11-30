@@ -19,8 +19,16 @@ import { getCurrentUser, type CurrentUser } from "@/auth/current-user";
  */
 export const SESSION_COOKIE = "rsvp_session";
 
-/** A week: long enough to be useful, short enough that a stale laptop forgets. */
-const MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+/**
+ * A week: long enough to be useful, short enough that a stale laptop forgets.
+ *
+ * Exported because sign-in stamps `sessions.expires_at` with the same span, and
+ * two numbers would mean either a cookie the browser keeps sending after the
+ * server stopped honouring it, or a session the server honours after the
+ * browser has thrown the cookie away.
+ */
+export const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+const MAX_AGE_SECONDS = SESSION_MAX_AGE_SECONDS;
 
 /**
  * `SameSite=Lax`, not `Strict`: the host follows a link to their dashboard from

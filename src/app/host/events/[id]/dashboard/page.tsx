@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { redirect } from "next/navigation";
 import { currentUserFromCookieStore } from "@/auth/session-cookie";
 import { isUuid } from "@/lib/http";
 import { formatInTimeZone, timeZoneAbbreviation } from "@/domain/deadline";
@@ -144,17 +145,19 @@ export default async function DashboardPage({
 
   const user = await currentUserFromCookieStore();
 
+  // A signed-out visitor is sent to the sign-in page rather than shown a card
+  // telling them they are signed out. The card was the right answer when this
+  // project had no sign-in flow and there was nowhere to send them; now there
+  // is, and leaving a dead end in front of the one page a host comes here for
+  // would only mean they have to go and find `/signin` themselves.
+  //
+  // `next` brings them back to this exact dashboard once they are in, so the
+  // link they followed from their own email still works — it just takes a
+  // sign-in on the way. The sign-in route re-checks that the destination is a
+  // path on this site before honouring it.
   if (!user) {
-    return (
-      <Shell>
-        <div className="card">
-          <h1>Sign in to see this</h1>
-          <p>
-            This page shows a host their own guest list, so it needs to know who
-            you are. Your browser is not carrying a live session for this site.
-          </p>
-        </div>
-      </Shell>
+    redirect(
+      `/signin?next=${encodeURIComponent(`/host/events/${id}/dashboard`)}`,
     );
   }
 
@@ -201,6 +204,17 @@ export default async function DashboardPage({
 
   return (
     <Shell>
+      {/*
+        Sign out. A plain form rather than a link, because signing out ends a
+        session and so must not be reachable by anything that merely prefetches
+        or crawls a URL — and `GET` is exactly what those do. Unstyled, like
+        the sign-in pages: the design-system ticket re-skins every page at once.
+      */}
+      <form method="post" action="/api/v1/auth/signout">
+        <input type="hidden" name="next" value="/signin" />
+        <button type="submit">Sign out</button>
+      </form>
+
       <h1>{event.title}</h1>
       <p className="sub">
         Who&apos;s coming, as of right now. Times are shown in {event.timezone}.

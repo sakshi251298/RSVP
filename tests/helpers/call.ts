@@ -23,6 +23,12 @@ export interface CallOptions<P extends Record<string, string>> {
   token?: string;
   /** Sent as `x-forwarded-for`; give tests their own IP so rate limits do not bleed. */
   ip?: string;
+  /**
+   * A raw body, sent exactly as given with no content-type added. For the
+   * sign-in and signup pages, which are plain HTML forms and so post
+   * `application/x-www-form-urlencoded` — set that header alongside it.
+   */
+  body?: string;
 }
 
 const ORIGIN = "http://localhost:3000";
@@ -34,7 +40,7 @@ export function buildRequest<P extends Record<string, string>>(
   if (options.token) headers.set("authorization", `Bearer ${options.token}`);
   if (options.ip) headers.set("x-forwarded-for", options.ip);
 
-  let body: string | undefined;
+  let body: string | undefined = options.body;
   if (options.json !== undefined) {
     body = JSON.stringify(options.json);
     if (!headers.has("content-type")) {

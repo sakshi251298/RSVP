@@ -23,6 +23,7 @@
     ]
   },
   "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
     "drizzle-orm": "0.45.4",
     "next": "15.5.29",
     "pg": "8.23.1",

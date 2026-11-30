@@ -51,6 +51,28 @@ async function render(
   return renderToStaticMarkup(element);
 }
 
+/**
+ * Where the page sent a visitor instead of rendering, or null if it rendered.
+ *
+ * `redirect()` works by throwing, and Next encodes the destination into the
+ * thrown error's `digest` as `NEXT_REDIRECT;<kind>;<url>;<status>;`. Reading it
+ * is the only way to see a redirect from a server component rendered outside a
+ * real request, and it is what Next's own tests do.
+ */
+async function redirectedTo(
+  eventId: string,
+  session: { token?: string } | Record<string, never>,
+): Promise<string | null> {
+  try {
+    await render(eventId, session);
+    return null;
+  } catch (thrown) {
+    const digest = (thrown as { digest?: string }).digest ?? "";
+    if (!digest.startsWith("NEXT_REDIRECT")) throw thrown;
+    return digest.split(";")[2] ?? "";
+  }
+}
+
 async function respond(token: string, body: Record<string, unknown>) {
   const result = await callJson(SUBMIT, {
     url: `/api/v1/public/invitations/${token}/rsvp`,
@@ -156,9 +178,13 @@ describe("the host dashboard page", () => {
     expect(toStranger).not.toContain("The Patels");
     expect(toStranger).not.toContain("Diwali at the Patels");
 
-    const anonymous = await render(event.id, {});
-    expect(anonymous).not.toContain("The Patels");
-    expect(anonymous.toLowerCase()).toContain("sign in");
+    // A signed-out visitor is now sent to the sign-in page rather than shown
+    // a card saying they are signed out: there is a sign-in flow to send them
+    // to, and `next` brings them back to this dashboard afterwards.
+    const anonymous = await redirectedTo(event.id, {});
+    expect(anonymous).toBe(
+      `/signin?next=${encodeURIComponent(`/host/events/${event.id}/dashboard`)}`,
+    );
 
     // Sanity: the real host does see it, so the assertions above are not
     // passing because the page renders nothing for everyone.
@@ -184,8 +210,11 @@ describe("the host dashboard page", () => {
       expiresAt: new Date(Date.now() - 1000),
     });
 
-    const html = await render(event.id, { token: expired });
-    expect(html).not.toContain("The Patels");
-    expect(html.toLowerCase()).toContain("sign in");
+    // An expired session is no session: the same redirect, not a glimpse of
+    // the guest list and not a different screen that would say the token was
+    // once real.
+    expect(await redirectedTo(event.id, { token: expired })).toBe(
+      `/signin?next=${encodeURIComponent(`/host/events/${event.id}/dashboard`)}`,
+    );
   });
 });
