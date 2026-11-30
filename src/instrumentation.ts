@@ -1,4 +1,5 @@
 import { tokenSecret } from "@/lib/token-secret";
+import { warnIfRateLimiterIsNotShared } from "@/lib/rate-limit";
 
 /**
  * Next runs this once when the server starts, before it serves a request.
@@ -19,4 +20,9 @@ import { tokenSecret } from "@/lib/token-secret";
  */
 export function register(): void {
   tokenSecret();
+  // Not a failure — the app is correct on one instance — but a property of the
+  // deployment that nothing else would reveal. `lib/rate-limit` touches no Node
+  // built-in, so it is safe in the Edge bundle for the same reason
+  // `lib/token-secret` is.
+  warnIfRateLimiterIsNotShared();
 }

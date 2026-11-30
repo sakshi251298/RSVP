@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNull } from "drizzle-orm";
-import { getDb } from "@/db/client";
+import { getDb, type Executor } from "@/db/client";
 import {
   events,
   families,
@@ -248,41 +248,52 @@ export interface AdHocHousehold {
  *
  * Created only once the answer has already passed validation, so a refused
  * submission leaves no empty household behind.
+ *
+ * **It opens no transaction of its own; it runs in the caller's.** That is what
+ * the `tx` parameter is for. When this committed its own transaction before the
+ * upsert's transaction began, a failing upsert left the families + invitations
+ * + rsvp_tokens rows committed with no RSVP against them — and because a guest
+ * who sees an error retries, every retry added another phantom household to the
+ * host's dashboard, inflating the invited count and depressing the response
+ * rate with nobody new having arrived.
+ *
+ * Three rows across three tables that mean nothing without the answer they
+ * exist for must commit with it or not at all, so the boundary belongs to
+ * whoever writes the answer.
  */
 export async function createAdHocHousehold(
+  tx: Executor,
   eventId: string,
   householdName: string,
 ): Promise<AdHocHousehold> {
-  return getDb().transaction(async (tx) => {
-    const [family] = await tx
-      .insert(families)
-      .values({ ownerId: null, name: householdName, isAdHoc: true })
-      .returning();
+  const [family] = await tx
+    .insert(families)
+    .values({ ownerId: null, name: householdName, isAdHoc: true })
+    .returning();
 
-    // Ids are minted here so the tokens can be derived from them before the
-    // rows exist — the same pattern `services/invitations` uses.
-    const invitationId = randomUUID();
-    const [invitation] = await tx
-      .insert(invitations)
-      .values({
-        id: invitationId,
-        eventId,
-        familyId: family.id,
-        tokenVersion: 1,
-        tokenHash: hashToken(deriveToken("invitation", invitationId, 1)),
-        source: "GENERAL_LINK",
-      })
-      .returning();
-
-    const responseTokenId = randomUUID();
-    const responseToken = deriveToken("rsvp", responseTokenId, 1);
-    await tx.insert(rsvpTokens).values({
-      id: responseTokenId,
-      invitationId: invitation.id,
+  // Ids are minted here so the tokens can be derived from them before the
+  // rows exist — the same pattern `services/invitations` uses.
+  const invitationId = randomUUID();
+  const [invitation] = await tx
+    .insert(invitations)
+    .values({
+      id: invitationId,
+      eventId,
+      familyId: family.id,
       tokenVersion: 1,
-      tokenHash: hashToken(responseToken),
-    });
+      tokenHash: hashToken(deriveToken("invitation", invitationId, 1)),
+      source: "GENERAL_LINK",
+    })
+    .returning();
 
-    return { invitation, responseToken };
+  const responseTokenId = randomUUID();
+  const responseToken = deriveToken("rsvp", responseTokenId, 1);
+  await tx.insert(rsvpTokens).values({
+    id: responseTokenId,
+    invitationId: invitation.id,
+    tokenVersion: 1,
+    tokenHash: hashToken(responseToken),
   });
+
+  return { invitation, responseToken };
 }

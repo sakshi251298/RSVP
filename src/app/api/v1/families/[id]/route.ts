@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getCurrentUser } from "@/auth/current-user";
-import { json, error, unauthorized, notFound } from "@/lib/http";
+import { badId, json, error, unauthorized, notFound } from "@/lib/http";
 import { deleteFamily, getFamily, renameFamily } from "@/services/families";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +20,8 @@ export async function GET(request: Request, ctx: Ctx): Promise<Response> {
   if (!user) return unauthorized();
 
   const { id } = await ctx.params;
+  const bad = badId({ id }, "Family");
+  if (bad) return bad;
   const result = await getFamily(id, user.id);
   if (!result.ok) return notFound("Family");
 
@@ -31,6 +33,8 @@ export async function PATCH(request: Request, ctx: Ctx): Promise<Response> {
   if (!user) return unauthorized();
 
   const { id } = await ctx.params;
+  const bad = badId({ id }, "Family");
+  if (bad) return bad;
 
   let payload: unknown;
   try {
@@ -60,6 +64,8 @@ export async function DELETE(request: Request, ctx: Ctx): Promise<Response> {
   if (!user) return unauthorized();
 
   const { id } = await ctx.params;
+  const bad = badId({ id }, "Family");
+  if (bad) return bad;
   const result = await deleteFamily(id, user.id);
   if (!result.ok) return notFound("Family");
 

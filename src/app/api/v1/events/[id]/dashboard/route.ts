@@ -1,5 +1,5 @@
 import { currentUserForRead } from "@/auth/session-cookie";
-import { json, error, unauthorized, notFound } from "@/lib/http";
+import { badId, json, error, unauthorized, notFound } from "@/lib/http";
 import {
   eventDashboard,
   householdsCsv,
@@ -27,6 +27,8 @@ export async function GET(request: Request, ctx: Ctx): Promise<Response> {
   if (!user) return unauthorized();
 
   const { id } = await ctx.params;
+  const bad = badId({ id }, "Event");
+  if (bad) return bad;
   const url = new URL(request.url);
 
   const statusParam = url.searchParams.get("status");

@@ -1,5 +1,5 @@
 import { getCurrentUser } from "@/auth/current-user";
-import { json, unauthorized, notFound } from "@/lib/http";
+import { badId, json, unauthorized, notFound } from "@/lib/http";
 import { revokeInvitation } from "@/services/invitations";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +21,8 @@ export async function DELETE(request: Request, ctx: Ctx): Promise<Response> {
   if (!user) return unauthorized();
 
   const { id, invId } = await ctx.params;
+  const bad = badId({ id, invId }, "Invitation");
+  if (bad) return bad;
   const result = await revokeInvitation(id, user.id, invId, new Date());
   if (!result.ok) return notFound("Invitation");
 

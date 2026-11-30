@@ -4,6 +4,23 @@ import * as schema from "./schema";
 
 export type Db = ReturnType<typeof drizzle<typeof schema>>;
 
+/**
+ * The handle inside a `db.transaction(...)` callback.
+ *
+ * Spelled as a projection of `Db` rather than imported from Drizzle's internals
+ * so it cannot drift from whatever `transaction` actually hands over.
+ */
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/**
+ * Something that can run statements: the pool, or a transaction on it.
+ *
+ * A service that takes this rather than calling `getDb()` itself lets its
+ * caller own the transaction boundary — which is the whole difference between
+ * two writes that commit together and two that can commit half.
+ */
+export type Executor = Db | Tx;
+
 let pool: Pool | undefined;
 let db: Db | undefined;
 
