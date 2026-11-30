@@ -36,7 +36,7 @@ beforeEach(async () => {
   setEmailSender(outbox);
   // The limiter's counters are process-global, so one test's traffic would
   // otherwise throttle the next.
-  resetRateLimits();
+  await resetRateLimits();
 });
 
 afterAll(async () => {

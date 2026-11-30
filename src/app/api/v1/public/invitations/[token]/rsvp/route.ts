@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { submitRsvp } from "@/services/submit-rsvp";
 import { json, error, notFound } from "@/lib/http";
-import { checkPublicWrite, rateLimited } from "@/lib/rate-limit";
+import { checkPublicWriteAsync, rateLimited } from "@/lib/rate-limit";
 import { RSVP_STATUSES } from "@/db/schema";
 
 export const dynamic = "force-dynamic";
@@ -34,10 +34,10 @@ export async function POST(
 
   /**
    * Before the body is even read, and before the token is looked up: a
-   * throttled caller should cost this process a map lookup, not a database
+   * throttled caller should cost this process one store lookup, not a database
    * round trip, and should learn nothing about whether their token was real.
    */
-  const allowance = checkPublicWrite(request, token);
+  const allowance = await checkPublicWriteAsync(request, token);
   if (!allowance.ok) return rateLimited(allowance.retryAfterSeconds);
 
   let payload: unknown;

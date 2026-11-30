@@ -1,5 +1,5 @@
 /**
- * A fixed-window rate limiter, in memory, deliberately small.
+ * A fixed-window rate limiter.
  *
  * It guards the two endpoints that take no account and no session: submitting
  * a household's answer and changing it. Those are reachable by anyone holding
@@ -16,19 +16,40 @@
  * guess is a new token; a per-IP limit cannot see a botnet pounding one stolen
  * link.
  *
- * In-memory means per-process, which is honest about what it is: it holds on
- * one server and is a speed bump behind several. The real answer for a fleet is
- * a shared store or the edge, and the seam for that is this file — `rateLimit`
- * is the only thing the routes call. It is not a substitute for the token being
- * unguessable in the first place (32 bytes of HMAC output), which is what
- * actually makes guessing hopeless; this makes it expensive as well.
+ * Where the counters live is a configuration choice, not a property of this
+ * file: see `RATE_LIMIT_STORE` and `lib/rate-limit-store`. In memory — still
+ * the default — means per-process, which holds on one server and is a speed
+ * bump behind several. `RATE_LIMIT_STORE=redis` puts them somewhere every
+ * instance can see, which is the only arrangement under which the per-IP
+ * bucket means anything behind a load balancer.
  *
- * Because "per-process" is a property nobody can see from the outside until it
- * matters, `warnIfRateLimiterIsNotShared` says so at startup in production
- * rather than leaving it to be found behind a load balancer. The other thing a
- * deployment has to declare is how many proxies are in front of it —
- * TRUSTED_PROXY_HOPS, see `clientIp`.
+ * Neither is a substitute for the token being unguessable in the first place
+ * (32 bytes of HMAC output), which is what actually makes guessing hopeless;
+ * this makes it expensive as well.
+ *
+ * `warnIfRateLimiterIsNotShared` says at startup which arrangement is in force,
+ * because "per-process" is a property nobody can see from the outside until it
+ * matters. The other thing a deployment has to declare is how many proxies are
+ * in front of it — TRUSTED_PROXY_HOPS, see `clientIp`.
+ *
+ * ## Two entry points, and why
+ *
+ * A network store cannot be read synchronously, so the shared-store path is
+ * `rateLimitAsync` / `checkPublicWriteAsync`. The original synchronous
+ * `rateLimit` / `checkPublicWrite` remain, and remain in-memory whatever
+ * `RATE_LIMIT_STORE` says — they cannot be anything else. New callers should
+ * use the async pair; the synchronous pair is kept because changing a signature
+ * other branches are calling would break them, not because two entry points is
+ * a good end state. Collapsing them is a follow-up, and it is a change to every
+ * caller rather than to this file.
  */
+
+import {
+  MemoryWindows,
+  createMemoryRateLimitStore,
+  createRedisRateLimitStore,
+  type RateLimitStore,
+} from "./rate-limit-store";
 
 export interface RateLimitRule {
   /** Requests allowed inside one window. */
@@ -55,16 +76,13 @@ export const PUBLIC_WRITE_LIMITS = {
   perIp: { limit: 30, windowMs: 60_000 } satisfies RateLimitRule,
 };
 
-interface Window {
-  count: number;
-  /** When this window ends, in epoch ms. */
-  expiresAt: number;
-}
-
-const windows = new Map<string, Window>();
+/** This process's in-memory counters, behind both the sync and default paths. */
+const processWindows = new MemoryWindows();
 
 /**
  * Count one request against `key` and say whether it may proceed.
+ *
+ * In-process only, by construction — see the note at the top of the file.
  *
  * `now` is a parameter so the window's edges are testable as arguments rather
  * than by waiting a minute. A refused request still does not extend the window:
@@ -75,112 +93,369 @@ export function rateLimit(
   rule: RateLimitRule,
   now: number = Date.now(),
 ): RateLimitDecision {
-  const existing = windows.get(key);
-
-  if (!existing || existing.expiresAt <= now) {
-    windows.set(key, { count: 1, expiresAt: now + rule.windowMs });
-    sweep(now);
-    return { allowed: true, retryAfterSeconds: 0 };
-  }
-
-  if (existing.count >= rule.limit) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.max(1, Math.ceil((existing.expiresAt - now) / 1000)),
-    };
-  }
-
-  existing.count += 1;
-  return { allowed: true, retryAfterSeconds: 0 };
+  return processWindows.hit(key, rule, now);
 }
 
-/**
- * The most windows held at once.
- *
- * Generous next to any honest load — tens of thousands of distinct tokens and
- * addresses inside one minute — and small enough that the map cannot be grown
- * into a memory problem.
- */
-const MAX_WINDOWS = 10_000;
-
-/**
- * Drop expired windows so a long-running process does not grow without bound.
- * Done on window creation rather than on a timer: no interval to leak, and the
- * cost is paid by whoever is making the traffic.
- *
- * The 60-second throttle on sweeping is what made this unbounded in practice.
- * Token buckets are keyed by the token presented, which is caller-supplied and
- * unbounded, so between two sweeps a guesser added one permanent entry per
- * guess — a minute of that at any real request rate is a lot of map. The
- * throttle is therefore bypassed whenever the map is over its cap.
- *
- * If dropping expired windows is not enough, entries are evicted **lowest
- * count first**, tie-broken by soonest expiry. That ordering is the point: a
- * flood presents a new key per request, so its own entries all sit at count 1
- * and are the first things thrown away, while a bucket at its limit — the one
- * actually throttling somebody — is the last. Evicting by expiry alone would
- * invert that, because a flood's entries are the *newest* and so the longest
- * lived, and a caller could clear the bucket that was throttling them by
- * flooding harder. That is a rate limiter you can switch off.
- *
- * Eviction goes down to a low-water mark rather than exactly to the cap, so the
- * sort is paid once per few thousand inserts instead of on every request once
- * the map is full.
- */
-const EVICT_TO = Math.floor(MAX_WINDOWS * 0.9);
-
-let lastSweep = 0;
-function sweep(now: number): void {
-  const overCap = windows.size > MAX_WINDOWS;
-  if (!overCap && now - lastSweep < 60_000) return;
-  lastSweep = now;
-
-  for (const [key, window] of windows) {
-    if (window.expiresAt <= now) windows.delete(key);
-  }
-
-  if (windows.size <= MAX_WINDOWS) return;
-
-  const ordered = [...windows].sort(
-    (a, b) => a[1].count - b[1].count || a[1].expiresAt - b[1].expiresAt,
-  );
-  for (const [key] of ordered.slice(0, windows.size - EVICT_TO)) {
-    windows.delete(key);
-  }
-}
-
-/** Test seam: how many windows are held right now. */
+/** Test seam: how many in-memory windows are held right now. */
 export function windowCount(): number {
-  return windows.size;
+  return processWindows.size();
 }
 
-/** Test seam: the counters are process-global, so each test starts clean. */
-export function resetRateLimits(): void {
-  windows.clear();
-  lastSweep = 0;
+// ---------------------------------------------------------------------------
+// The store
+// ---------------------------------------------------------------------------
+
+/** The values `RATE_LIMIT_STORE` accepts. */
+export const RATE_LIMIT_STORES = ["memory", "redis"] as const;
+export type RateLimitStoreName = (typeof RATE_LIMIT_STORES)[number];
+
+/**
+ * Which store the configuration asks for. Memory when unset, so a checkout
+ * with no environment at all runs the suite and `next dev` without a Redis.
+ */
+export function configuredStoreName(): string {
+  return process.env.RATE_LIMIT_STORE?.trim().toLowerCase() || "memory";
+}
+
+function isKnownStore(name: string): name is RateLimitStoreName {
+  return (RATE_LIMIT_STORES as readonly string[]).includes(name);
 }
 
 /**
- * Say out loud, at startup, that these counters are per-process.
+ * Whether the configured store is one every instance can see.
  *
- * This is not a fix and is not pretending to be one. The counters live in one
- * process's memory, so behind N instances the effective limit is N times what
- * this file says, and a round-robin load balancer is enough to make the per-IP
- * bucket substantially useless. Building a shared store is a different piece of
- * work and deliberately not done here.
+ * An unrecognised value is neither shared nor usable: see `createStore`.
+ */
+export function isSharedStoreConfigured(): boolean {
+  return configuredStoreName() === "redis";
+}
+
+async function createStore(): Promise<RateLimitStore> {
+  const name = configuredStoreName();
+
+  if (!isKnownStore(name)) {
+    /**
+     * A typo must not quietly become per-process counters. Falling back to
+     * memory is the one behaviour that cannot be allowed here: the operator
+     * believes they have a shared limit, nothing says otherwise, and the
+     * effective limit is multiplied by the instance count — the exact failure
+     * this store exists to remove. Throwing means every request through the
+     * async path fails closed until the value is fixed, which is loud.
+     */
+    throw new Error(
+      `RATE_LIMIT_STORE is "${name}"; expected one of ${RATE_LIMIT_STORES.join(", ")}. ` +
+        "Refusing to fall back to per-process counters.",
+    );
+  }
+
+  if (name === "memory") return createMemoryRateLimitStore(processWindows);
+
+  // Dynamic so the Redis client — and the Node built-ins underneath it — are
+  // never pulled into a bundle that does not use them. `instrumentation.ts`
+  // imports this module and Next compiles that file for the Edge runtime,
+  // where a static `node:net` import takes down every route in the app.
+  const { createRedisCommands } = await import("./rate-limit-redis");
+  return createRedisRateLimitStore(await createRedisCommands());
+}
+
+let storePromise: Promise<RateLimitStore> | null = null;
+let injectedStore: RateLimitStore | null = null;
+
+function activeStore(): Promise<RateLimitStore> {
+  if (injectedStore) return Promise.resolve(injectedStore);
+  if (storePromise) return storePromise;
+
+  const pending = createStore();
+  storePromise = pending;
+  /**
+   * A store that could not be built is not cached as a permanent failure. A
+   * Redis that is down when the first request arrives comes back, and when it
+   * does the next request should connect rather than inherit a rejected
+   * promise for the life of the process. Requests in the meantime still fail
+   * closed — the limiter turns the rejection into a refusal.
+   */
+  pending.catch(() => {
+    if (storePromise === pending) storePromise = null;
+  });
+  return pending;
+}
+
+/**
+ * Test seam: run on this store instead of the configured one. `null` restores
+ * the configured store.
+ */
+export function setRateLimitStore(store: RateLimitStore | null): void {
+  injectedStore = store;
+  storePromise = null;
+}
+
+/**
+ * Test seam: the counters are process-global, so each test starts clean.
  *
- * What is wrong with leaving it undocumented is that nothing about a deployment
- * reveals it: the limiter looks like it is working, every instance refuses the
- * 31st request it personally saw, and the only symptom is abuse that never quite
- * gets throttled. So production says it at boot.
+ * Returns a promise when the active store is one that has to be asked, and
+ * `void` for the in-memory default — so the synchronous callers that existed
+ * before a shared store did still work unchanged. Awaiting it is always safe.
+ */
+export function resetRateLimits(): void | Promise<void> {
+  processWindows.clear();
+  resetStoreFailureLog();
+
+  const store = injectedStore;
+  if (store) return store.reset();
+
+  // Deliberately does not *create* a store: a suite running on the default
+  // should not open a Redis connection in `beforeEach` to clear counters that
+  // are sitting in the map just cleared above.
+  if (!storePromise) return;
+  return storePromise.then(
+    (s) => s.reset(),
+    // Nothing to clear in a store that was never reachable.
+    () => {},
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The limiter
+// ---------------------------------------------------------------------------
+
+/**
+ * How long a caller is told to wait when the *limiter* is broken rather than
+ * the caller being over their limit.
  *
- * `RATE_LIMIT_STORE=memory` silences it. That is an operator writing down that
- * they know — one instance, or an edge limiter doing the real work in front —
- * rather than a setting that changes any behaviour here. It exists so the
- * warning can be acknowledged instead of learned to be ignored, which is how a
- * startup warning stops being read.
+ * Short on purpose. The honest traffic being turned away here has done nothing
+ * wrong, so the answer should expire about as fast as a blip does, rather than
+ * telling a household to come back in a minute because a cache restarted.
+ */
+export const STORE_FAILURE_RETRY_AFTER_SECONDS = 5;
+
+/** How long to wait for the store before calling it unreachable. */
+function storeTimeoutMs(): number {
+  const raw = process.env.RATE_LIMIT_STORE_TIMEOUT_MS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return 1_000;
+  const parsed = Number.parseInt(raw, 10);
+  return parsed > 0 ? parsed : 1_000;
+}
+
+export interface LimiterOptions {
+  /** Overrides `RATE_LIMIT_STORE_TIMEOUT_MS`. */
+  timeoutMs?: number;
+  /** Called on each failure, before the request is refused. */
+  onStoreFailure?: (error: unknown) => void;
+}
+
+export interface Limiter {
+  hit(
+    key: string,
+    rule: RateLimitRule,
+    now?: number,
+  ): Promise<RateLimitDecision>;
+  checkPublicWrite(
+    request: Request,
+    token: string,
+    now?: number,
+  ): Promise<PublicWriteCheck>;
+}
+
+/**
+ * A store that hangs is an outage too.
+ *
+ * A refused connection rejects promptly; a dropped network, a saturated Redis
+ * or a half-open socket does not reject at all. Without a deadline the limiter
+ * would hold the request open until something upstream gave up, which turns a
+ * cache problem into an app-wide stall — and a request that never completes is
+ * not "fail closed", it is just broken.
+ */
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`rate limit store did not answer within ${ms}ms`)),
+      ms,
+    );
+    // Never a reason to hold the process open.
+    (timer as { unref?: () => void }).unref?.();
+  });
+
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The decision when the limiter cannot count.
+ *
+ * **Fail closed.** If the store cannot be reached the request is refused, not
+ * waved through. These endpoints are writes reachable with a link alone, and
+ * the limiter is the only thing standing between a guesser and an unbounded
+ * number of attempts; an outage of the limiter must not become an outage of the
+ * protection. The alternative — allow on error — means an attacker who can make
+ * the store unreachable, or who simply waits for it to be, gets no limit at
+ * all, and a window of unlimited attempts is precisely the thing worth having.
+ *
+ * It costs availability: while the store is down, honest households cannot
+ * answer. That is the trade accepted here, which is why the wait returned is
+ * seconds rather than a window, and why the failure is logged as an error
+ * rather than swallowed.
+ */
+const failedClosed: RateLimitDecision = {
+  allowed: false,
+  retryAfterSeconds: STORE_FAILURE_RETRY_AFTER_SECONDS,
+};
+
+/**
+ * Build a limiter over a store.
+ *
+ * Exported because "two instances share one limit" is only demonstrable if two
+ * limiters can exist at once. Production uses exactly one, lazily, below.
+ */
+export function createLimiter(
+  store: RateLimitStore | (() => Promise<RateLimitStore>),
+  options: LimiterOptions = {},
+): Limiter {
+  const resolve = typeof store === "function" ? store : async () => store;
+
+  const hit: Limiter["hit"] = async (key, rule, now = Date.now()) => {
+    try {
+      /**
+       * The deadline covers *resolving* the store as well as asking it, and
+       * that is not belt and braces. A client connecting to an address nothing
+       * is listening on does not necessarily reject — node-redis reconnects on
+       * a schedule, and `connect()` can stay pending for as long as it keeps
+       * trying. With the deadline around only the query, the first request
+       * after a Redis went away hung indefinitely instead of being refused,
+       * which is the failure this whole file is supposed to rule out. Found by
+       * pointing the real client at a closed port.
+       */
+      return await withDeadline(
+        (async () => (await resolve()).hit(key, rule, now))(),
+        options.timeoutMs ?? storeTimeoutMs(),
+      );
+    } catch (error) {
+      (options.onStoreFailure ?? reportStoreFailure)(error);
+      return failedClosed;
+    }
+  };
+
+  return {
+    hit,
+
+    /**
+     * The address is checked first, and a request refused on the address does
+     * not count against the token: otherwise one flooding IP could lock a
+     * household out of its own answer — denial of service by proxy.
+     */
+    async checkPublicWrite(request, token, now = Date.now()) {
+      const byIp = await hit(
+        `ip:${clientIp(request)}`,
+        PUBLIC_WRITE_LIMITS.perIp,
+        now,
+      );
+      if (!byIp.allowed) {
+        return { ok: false, retryAfterSeconds: byIp.retryAfterSeconds };
+      }
+
+      const byToken = await hit(
+        `token:${token}`,
+        PUBLIC_WRITE_LIMITS.perToken,
+        now,
+      );
+      if (!byToken.allowed) {
+        return { ok: false, retryAfterSeconds: byToken.retryAfterSeconds };
+      }
+
+      return { ok: true };
+    },
+  };
+}
+
+/**
+ * Say so when the limiter is failing closed, but not once per refused request:
+ * a store outage under load would otherwise produce the log volume of the
+ * traffic itself, at the moment the logs are being read.
+ */
+let lastStoreFailureLog = 0;
+function reportStoreFailure(error: unknown): void {
+  const now = Date.now();
+  if (lastStoreFailureLog && now - lastStoreFailureLog < 60_000) return;
+  lastStoreFailureLog = now;
+
+  console.error(
+    "[rate-limit] The rate limit store is unreachable; public write requests " +
+      "are being refused (failing closed) until it recovers.",
+    error instanceof Error ? error.message : error,
+  );
+}
+
+/** Test seam: let the next failure log rather than be throttled. */
+export function resetStoreFailureLog(): void {
+  lastStoreFailureLog = 0;
+}
+
+const defaultLimiter = createLimiter(activeStore);
+
+/**
+ * Count one request against `key` in the configured store.
+ *
+ * Fails closed: a store that cannot be reached produces a refusal, never an
+ * allowance.
+ */
+export function rateLimitAsync(
+  key: string,
+  rule: RateLimitRule,
+  now: number = Date.now(),
+): Promise<RateLimitDecision> {
+  return defaultLimiter.hit(key, rule, now);
+}
+
+/** The check both public write endpoints make, against the configured store. */
+export function checkPublicWriteAsync(
+  request: Request,
+  token: string,
+  now: number = Date.now(),
+): Promise<PublicWriteCheck> {
+  return defaultLimiter.checkPublicWrite(request, token, now);
+}
+
+// ---------------------------------------------------------------------------
+// Startup
+// ---------------------------------------------------------------------------
+
+/**
+ * Say out loud, at startup, where the counters live.
+ *
+ * The thing worth saying is that in-memory counters are per-process: behind N
+ * instances the effective limit is N times what this file says, and a
+ * round-robin load balancer is enough to make the per-IP bucket substantially
+ * useless. What is wrong with leaving that undocumented is that nothing about a
+ * deployment reveals it — the limiter looks like it is working, every instance
+ * refuses the 31st request it personally saw, and the only symptom is abuse
+ * that never quite gets throttled.
+ *
+ * `RATE_LIMIT_STORE=redis` is a real shared store and silences the warning
+ * because the problem is gone. `RATE_LIMIT_STORE=memory` also silences it, and
+ * that one is an acknowledgement rather than a fix: an operator writing down
+ * that they know — one instance, or an edge limiter doing the real work in
+ * front. It exists so the warning can be acknowledged instead of learned to be
+ * ignored, which is how a startup warning stops being read.
+ *
+ * An unrecognised value gets its own warning, in every environment rather than
+ * only production. Not a style preference: the async path refuses every request
+ * until it is fixed, and the operator should hear why at boot rather than from
+ * a 429 graph.
  */
 export function warnIfRateLimiterIsNotShared(): void {
+  const name = configuredStoreName();
+
+  if (!isKnownStore(name)) {
+    console.warn(
+      `[rate-limit] RATE_LIMIT_STORE is "${name}", which is not one of ` +
+        `${RATE_LIMIT_STORES.join(", ")}. Public write requests will be refused ` +
+        "until this is corrected: the limiter fails closed rather than falling " +
+        "back to per-process counters.",
+    );
+    return;
+  }
+
+  if (name === "redis") return;
   if (process.env.NODE_ENV !== "production") return;
   if (process.env.RATE_LIMIT_STORE) return;
 
@@ -188,10 +463,15 @@ export function warnIfRateLimiterIsNotShared(): void {
     "[rate-limit] Rate limiting is in-memory and therefore per-process. " +
       "Behind more than one instance the effective limit is multiplied by the " +
       "instance count, and the per-IP bucket stops being meaningful under a " +
-      "load balancer. Run one instance, or enforce these limits at the edge. " +
-      "Set RATE_LIMIT_STORE=memory to acknowledge this and silence the warning.",
+      "load balancer. Set RATE_LIMIT_STORE=redis for a shared store, run one " +
+      "instance, or enforce these limits at the edge. Set " +
+      "RATE_LIMIT_STORE=memory to acknowledge this and silence the warning.",
   );
 }
+
+// ---------------------------------------------------------------------------
+// The caller's address
+// ---------------------------------------------------------------------------
 
 /** The bucket every caller whose address cannot be established shares. */
 const SHARED_BUCKET = "unknown";
@@ -268,8 +548,11 @@ export type PublicWriteCheck =
   | { ok: false; retryAfterSeconds: number };
 
 /**
- * The check both public write endpoints make, in one place so they cannot
- * drift apart.
+ * The in-process version of the public write check.
+ *
+ * Kept for callers that cannot await. It reads the in-memory counters whatever
+ * `RATE_LIMIT_STORE` says, because a synchronous function cannot consult a
+ * network store — prefer `checkPublicWriteAsync`.
  *
  * The address is checked first, and a request refused on the address does not
  * count against the token: otherwise one flooding IP could lock a household
