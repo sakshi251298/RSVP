@@ -1,16 +1,29 @@
 "use client";
 
 import { useState } from "react";
-import type { FormEvent } from "react";
+import { Button } from "@/components/ui/button";
 
 /**
  * The response form.
  *
- * Everything it checks, it checks for responsiveness only — so a guest learns
- * about a mistake while they are still looking at the field, rather than after
- * a round trip. The server validates the same submission again from scratch and
- * is the only enforcement point; a request that never touched this form has to
- * pass exactly the same rules.
+ * **It is a plain `<form method="post">`.** Nothing here calls `fetch` and
+ * nothing here calls `preventDefault`. The submission is the browser's, the
+ * target is the route handler at `./respond`, and the answer lands whether or
+ * not this component's JavaScript ever arrives — which, on the one page a
+ * guest ever sees, opened from an email client or a locked-down browser, is
+ * not a nicety. The confirmation and every refusal are rendered by the page
+ * the handler redirects back to, so there is one submission path and one set
+ * of words per outcome rather than two of each, drifting apart.
+ *
+ * What the JavaScript adds is only ever *reaction*: the party-size and name
+ * fields fold away when the answer is no, the name rows follow the number, and
+ * the button shows that something is happening. Turn it off and all three
+ * degrade into "every field is visible", which submits correctly.
+ *
+ * It validates nothing. It used to repeat the domain's checks so a guest heard
+ * about a mistake without a round trip; now that the round trip is the only
+ * path, a second copy of the rules could only disagree with the real one.
+ * `domain/rsvp-validation` decides and `./messages` says it in words.
  */
 
 export interface RsvpFormProps {
@@ -43,6 +56,16 @@ function resize(names: string[], size: number, known: string[]): string[] {
   return next;
 }
 
+/**
+ * One field treatment, shared by the text inputs, the native select and the
+ * textarea, so they are the same object in three shapes. Every value in it is
+ * a token: `border-input`, `bg-card`, `ring-ring`, the radius and type scales.
+ * `text-base` is load-bearing on iOS — anything smaller and Safari zooms the
+ * page on focus, which on this page means a guest fighting the viewport.
+ */
+const FIELD =
+  "w-full rounded-md border border-input bg-card px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
+
 export function RsvpForm({
   token,
   householdMembers,
@@ -60,16 +83,6 @@ export function RsvpForm({
       ? currentResponse.attendeeNames
       : resize([], initialSize, householdMembers),
   );
-  const [householdName, setHouseholdName] = useState("");
-  const [message, setMessage] = useState(currentResponse?.message ?? "");
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  /**
-   * Returned only to a guest who arrived on the event's general link: nobody
-   * listed them, so this is the only way back to the answer they just gave.
-   * Coming back on the general link instead would start a second household.
-   */
-  const [returnLink, setReturnLink] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
   const showParty = status !== "NO";
@@ -82,91 +95,62 @@ export function RsvpForm({
     }
   }
 
-  async function submit(formEvent: FormEvent<HTMLFormElement>) {
-    formEvent.preventDefault();
-    setError(null);
-    setSaved(false);
-
-    if (status === "") {
-      setError("Let the host know whether you're coming.");
-      return;
-    }
-
-    const size = Number.parseInt(partySize, 10);
-    const body = {
-      status,
-      partySize: status === "NO" ? 0 : Number.isFinite(size) ? size : null,
-      attendeeNames:
-        status === "NO" ? [] : names.map((n) => n.trim()).filter(Boolean),
-      message: message.trim() || null,
-      ...(askHouseholdName ? { householdName: householdName.trim() || null } : {}),
-    };
-
-    setSending(true);
-    try {
-      const response = await fetch(
-        `/api/v1/public/invitations/${encodeURIComponent(token)}/rsvp`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        },
-      );
-      const payload = await response.json().catch(() => null);
-
-      if (!response.ok) {
-        setError(
-          payload?.error?.message ??
-            "We couldn't save your answer. Please try again.",
+  /**
+   * A bounded list is a better control on a phone than a number spinner, so
+   * when the host has set a maximum the question becomes a select — a
+   * **native** one.
+   *
+   * shadcn's Select is Radix: it draws a listbox out of divs and keeps a
+   * hidden input in step with JavaScript, so with scripting off it submits
+   * nothing at all. That is the entire reason this form is shaped the way it
+   * is, so the component library does not get to supply this one control.
+   *
+   * Zero is deliberately not an option — "not sure yet" is blank, which the
+   * domain reads as null, and a no is the no. An existing answer larger than a
+   * since-lowered maximum keeps an option of its own so the field still shows
+   * the truth; the server refuses it on submit, and says why.
+   */
+  const sizeOptions =
+    maxPartySize === null
+      ? null
+      : Array.from({ length: maxPartySize }, (_, i) => i + 1).concat(
+          currentResponse?.partySize && currentResponse.partySize > maxPartySize
+            ? [currentResponse.partySize]
+            : [],
         );
-        return;
-      }
-      setSaved(true);
-      if (typeof payload?.responseToken === "string") {
-        setReturnLink(`/invite/${encodeURIComponent(payload.responseToken)}`);
-      }
-    } catch {
-      setError("We couldn't reach the server. Please try again.");
-    } finally {
-      setSending(false);
-    }
-  }
 
   return (
-    <form className="card" onSubmit={submit} noValidate>
-      <h2>Your response</h2>
+    <form
+      method="post"
+      action={`/invite/${encodeURIComponent(token)}/respond`}
+      /*
+       * No `preventDefault`. This only records that a submission is under way,
+       * so the button can say so and stop taking clicks; the browser carries
+       * on and posts. With scripting off it never runs, the button is never
+       * disabled, and a double post is harmless anyway — the write is an upsert
+       * keyed on (event, household), so a second one replaces the first rather
+       * than adding to it.
+       */
+      onSubmit={() => setSending(true)}
+      className="rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm sm:p-7"
+    >
+      <h2 className="text-lg font-semibold">Your response</h2>
 
-      {error ? (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      {saved ? (
-        <p className="saved" role="status">
-          Thank you — your household&apos;s answer is saved.{" "}
-          {returnLink ? (
-            <>
-              Keep this link to change it before the deadline:{" "}
-              <a href={returnLink}>your response</a>. It is the only way back to
-              this answer — opening the event link again would start a second
-              household.
-            </>
-          ) : (
-            <>
-              You can come back to this link and change it any time before the
-              deadline.
-            </>
-          )}
-        </p>
-      ) : null}
-
-      <fieldset>
-        <legend>Are you coming?</legend>
-        <div className="choices">
+      <fieldset className="mt-6">
+        <legend className="font-medium">Are you coming?</legend>
+        <div className="mt-2 grid gap-2">
           {CHOICES.map((choice) => (
             <label
               key={choice.value}
-              className={`choice${status === choice.value ? " selected" : ""}`}
+              /*
+               * `choice` is the class the 44px floor in `./styles` keys off.
+               * The whole row is the tap target, not the dial inside it.
+               */
+              className={`choice flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 font-medium transition-colors ${
+                status === choice.value
+                  ? "border-primary bg-primary/10"
+                  : "border-input bg-card hover:bg-accent"
+              }`}
             >
               <input
                 type="radio"
@@ -174,6 +158,7 @@ export function RsvpForm({
                 value={choice.value}
                 checked={status === choice.value}
                 onChange={() => setStatus(choice.value)}
+                className="size-5"
               />
               {choice.label}
             </label>
@@ -182,56 +167,73 @@ export function RsvpForm({
       </fieldset>
 
       {askHouseholdName ? (
-        <fieldset>
-          <label htmlFor="householdName">
+        <fieldset className="mt-6">
+          <label htmlFor="householdName" className="block font-medium">
             Your household
-            <span className="hint">
-              How should the host see you on the guest list?
-            </span>
           </label>
+          <span className="mt-1 block text-sm text-muted-foreground">
+            How should the host see you on the guest list?
+          </span>
           <input
             id="householdName"
             name="householdName"
             type="text"
-            value={householdName}
-            onChange={(e) => setHouseholdName(e.target.value)}
+            maxLength={200}
             placeholder="The Okonkwo family"
+            className={`mt-2 ${FIELD}`}
           />
         </fieldset>
       ) : null}
 
       {showParty ? (
         <>
-          <fieldset>
-            <label htmlFor="partySize">
+          <fieldset className="mt-6">
+            <label htmlFor="partySize" className="block font-medium">
               How many people are coming, including yourself?
-              <span className="hint">
-                Count every person from your household who will attend,
-                including yourself. A household of four enters 4.
-                {maxPartySize === null
-                  ? null
-                  : ` This event allows up to ${maxPartySize} per household.`}
-              </span>
             </label>
-            <input
-              id="partySize"
-              name="partySize"
-              type="number"
-              inputMode="numeric"
-              min={status === "MAYBE" ? 0 : 1}
-              max={maxPartySize ?? undefined}
-              value={partySize}
-              onChange={(e) => changeSize(e.target.value)}
-            />
+            <span className="mt-1 block text-sm text-muted-foreground">
+              Count every person from your household who will attend, including
+              yourself. A household of four enters 4.
+              {maxPartySize === null
+                ? null
+                : ` This event allows up to ${maxPartySize} per household.`}
+            </span>
+            {sizeOptions ? (
+              <select
+                id="partySize"
+                name="partySize"
+                value={partySize}
+                onChange={(e) => changeSize(e.target.value)}
+                className={`mt-2 ${FIELD}`}
+              >
+                <option value="">Not sure yet</option>
+                {sizeOptions.map((size) => (
+                  <option key={size} value={String(size)}>
+                    {size} {size === 1 ? "person" : "people"}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="partySize"
+                name="partySize"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                value={partySize}
+                onChange={(e) => changeSize(e.target.value)}
+                className={`mt-2 ${FIELD}`}
+              />
+            )}
           </fieldset>
 
-          <fieldset>
-            <legend>Who is coming?</legend>
-            <span className="hint">
+          <fieldset className="mt-6">
+            <legend className="font-medium">Who is coming?</legend>
+            <span className="mt-1 block text-sm text-muted-foreground">
               One name per person. Leave them all blank if you would rather not
-              say.
+              say — but if you list any, list as many as the number above.
             </span>
-            <div className="names">
+            <div className="mt-2 grid gap-2">
               {names.map((name, index) => (
                 // The rows are positional — row 2 is "the second person" — so
                 // the index is the identity here, not a stand-in for one.
@@ -240,6 +242,7 @@ export function RsvpForm({
                   key={index}
                   type="text"
                   name="attendeeName"
+                  maxLength={200}
                   aria-label={`Name of person ${index + 1}`}
                   value={name}
                   onChange={(e) =>
@@ -247,6 +250,7 @@ export function RsvpForm({
                       current.map((n, i) => (i === index ? e.target.value : n)),
                     )
                   }
+                  className={FIELD}
                 />
               ))}
             </div>
@@ -254,23 +258,30 @@ export function RsvpForm({
         </>
       ) : null}
 
-      <fieldset>
-        <label htmlFor="message">
+      <fieldset className="mt-6">
+        <label htmlFor="message" className="block font-medium">
           A message for the host
-          <span className="hint">Optional — allergies, timing, anything.</span>
         </label>
+        <span className="mt-1 block text-sm text-muted-foreground">
+          Optional — allergies, timing, anything.
+        </span>
         <textarea
           id="message"
           name="message"
-          value={message}
+          rows={3}
           maxLength={2000}
-          onChange={(e) => setMessage(e.target.value)}
+          defaultValue={currentResponse?.message ?? ""}
+          className={`mt-2 min-h-24 ${FIELD}`}
         />
       </fieldset>
 
-      <button type="submit" disabled={sending}>
-        {sending ? "Saving…" : currentResponse ? "Update our answer" : "Send our answer"}
-      </button>
+      <Button type="submit" disabled={sending} className="mt-7 w-full text-base">
+        {sending
+          ? "Sending…"
+          : currentResponse
+            ? "Update our answer"
+            : "Send our answer"}
+      </Button>
     </form>
   );
 }
