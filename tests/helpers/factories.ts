@@ -8,6 +8,7 @@ import {
   events,
   invitations,
   rsvpTokens,
+  rsvps,
 } from "@/db/schema";
 import { deriveToken, generateToken, hashToken } from "@/lib/tokens";
 
@@ -156,4 +157,32 @@ export async function createFamilyMember(
     })
     .returning();
   return member;
+}
+
+/**
+ * A household's answer, written directly.
+ *
+ * The submission *rules* are tested through the public endpoint, which is where
+ * they live. The reminder sweep is not about those rules: it needs a set of
+ * households that have already answered, with a start time three days out, and
+ * going through the endpoint for each one would drag a deadline, a rate limiter
+ * and a response token into a test about who gets reminded.
+ */
+export async function createRsvp(
+  eventId: string,
+  familyId: string,
+  invitationId: string,
+  overrides: { status?: "YES" | "NO" | "MAYBE"; partySize?: number | null } = {},
+) {
+  const [rsvp] = await getDb()
+    .insert(rsvps)
+    .values({
+      eventId,
+      familyId,
+      invitationId,
+      status: overrides.status ?? "YES",
+      partySize: overrides.partySize === undefined ? 2 : overrides.partySize,
+    })
+    .returning();
+  return rsvp;
 }

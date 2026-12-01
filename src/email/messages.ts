@@ -1,4 +1,5 @@
 import { appLink } from "@/lib/app-url";
+import { formatInTimeZone, timeZoneAbbreviation } from "@/domain/deadline";
 import type { EmailMessage } from "@/email/port";
 
 /**
@@ -82,5 +83,86 @@ export function memberInvitationEmail(
       "",
       `${whoAnswers} You'll see the answer on this page once it's given.`,
     ].join("\n"),
+  };
+}
+
+/**
+ * The automatic reminder, 72 hours out.
+ *
+ * Two builders again, for the same reason as the invitation: the owner's
+ * message carries the response credential and nobody else's may. A reminder is
+ * precisely when a household reconsiders, so the link that can change the
+ * answer is worth having in the owner's copy — and worth keeping out of
+ * everyone else's, since a member holding it could overwrite the household's
+ * answer.
+ *
+ * The time is rendered in the **event's** zone and labelled with it. The
+ * recipient may be reading in another zone entirely, and "Saturday at 6pm" is
+ * only useful if it says whose 6pm it is.
+ */
+export interface ReminderEmailContext {
+  eventTitle: string;
+  hostName: string | null;
+  householdName: string;
+  recipientName: string;
+  /** The event's start, and the zone to read it in. */
+  startsAt: Date;
+  timezone: string;
+  location: string | null;
+  /** The household's answer as it stands, so the reminder can name it. */
+  status: "YES" | "MAYBE";
+}
+
+function whenLine(ctx: ReminderEmailContext): string {
+  const when = formatInTimeZone(ctx.startsAt, ctx.timezone);
+  const zone = timeZoneAbbreviation(ctx.startsAt, ctx.timezone);
+  return `When: ${when} (${zone})`;
+}
+
+function reminderBody(ctx: ReminderEmailContext): string[] {
+  const subject = ctx.hostName
+    ? `${ctx.hostName}'s ${ctx.eventTitle}`
+    : ctx.eventTitle;
+  return [
+    `Hi ${ctx.recipientName},`,
+    "",
+    `${subject} is in three days.`,
+    "",
+    whenLine(ctx),
+    ...(ctx.location ? [`Where: ${ctx.location}`] : []),
+    `Your household (${ctx.householdName}) answered ${ctx.status === "YES" ? "yes" : "maybe"}.`,
+    "",
+  ];
+}
+
+/** The owner's reminder: the link inside can still change the answer. */
+export function ownerReminderEmail(
+  to: string,
+  responseToken: string,
+  ctx: ReminderEmailContext,
+): EmailMessage {
+  const link = appLink(`/invite/${encodeURIComponent(responseToken)}`);
+  return {
+    to,
+    subject: `Reminder: ${ctx.eventTitle} is in three days`,
+    text: [
+      ...reminderBody(ctx),
+      `If anything has changed, you can change your answer here:`,
+      link,
+    ].join("\n"),
+  };
+}
+
+/** Every other member's reminder: the household's view link, and nothing more. */
+export function memberReminderEmail(
+  to: string,
+  invitationToken: string,
+  ctx: ReminderEmailContext,
+): EmailMessage {
+  const link = appLink(`/invite/${encodeURIComponent(invitationToken)}`);
+  return {
+    to,
+    subject: `Reminder: ${ctx.eventTitle} is in three days`,
+    text: [...reminderBody(ctx), `The details are here:`, link].join("\n"),
   };
 }

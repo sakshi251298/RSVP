@@ -36,6 +36,13 @@
       "when": 1796068298907,
       "tag": "0004_user_password_hash",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796074055192,
+      "tag": "0005_medical_risque",
+      "breakpoints": true
     }
   ]
 }
