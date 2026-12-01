@@ -13,7 +13,8 @@
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:generate": "drizzle-kit generate && tsx scripts/unqualify-migrations.ts",
-    "db:migrate": "tsx scripts/migrate.ts"
+    "db:migrate": "tsx scripts/migrate.ts",
+    "reminders:sweep": "tsx scripts/send-reminders.ts"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
