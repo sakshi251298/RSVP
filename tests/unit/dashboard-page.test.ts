@@ -84,6 +84,22 @@ async function respond(token: string, body: Record<string, unknown>) {
   expect(result.status).toBeLessThan(300);
 }
 
+/**
+ * The page as a person reads it: tags stripped, whitespace collapsed.
+ *
+ * The point of these assertions is the *sentence* the host's eye assembles —
+ * "Confirmed 4 people" — which is the one thing a re-skin must never break and
+ * the one thing a markup-shaped assertion cannot see. A restyle may move the
+ * number anywhere it likes as long as the unit word still lands beside it.
+ */
+function readable(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&[a-z]+;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 async function household(eventId: string, name: string) {
   const owner = await createUser();
   const family = await createFamily(owner.id, { name });
@@ -130,6 +146,69 @@ describe("the host dashboard page", () => {
 
     // Response rate, in households.
     expect(html).toContain("75%");
+  });
+
+  it("says 'people' next to every headcount and 'household' next to every household count", async () => {
+    const { host, event } = await scenario();
+    const text = readable(await render(event.id, { token: host.token }));
+
+    // The caterer's figures. Four people are coming; three more might.
+    expect(text).toContain("Confirmed 4 people");
+    expect(text).toContain("Tentative 3 people");
+
+    // The household figures. One household said yes — which is not four
+    // chairs, and is not the same kind of number as the one above.
+    expect(text).toContain("Yes 1 household");
+    expect(text).toContain("No answer yet 1 household");
+
+    // The conflation this product exists to prevent, in both directions: a
+    // people figure must never be counted in households, nor the reverse.
+    expect(text).not.toContain("Confirmed 4 households");
+    expect(text).not.toContain("Tentative 3 households");
+    expect(text).not.toContain("Yes 1 people");
+  });
+
+  it("leads with the people headcount and puts households below it", async () => {
+    const { host, event } = await scenario();
+    const html = await render(event.id, { token: host.token });
+
+    // The host's real question is how many people walk through the door, so
+    // that section comes first. If these ever swap, the page is answering the
+    // question the host did not ask.
+    const people = html.indexOf("How many people are coming");
+    const households = html.indexOf("Households");
+    expect(people).toBeGreaterThan(-1);
+    expect(households).toBeGreaterThan(people);
+  });
+
+  it("says nobody has been invited rather than showing a wall of zeroes", async () => {
+    const host = await createUser();
+    const event = await createEvent(host.id, { title: "Nobody's Party" });
+
+    const text = readable(await render(event.id, { token: host.token }));
+
+    expect(text).toContain("No invitations yet");
+    // A row of zeroes and a 0% response rate is not information; it is the
+    // page pretending to have an answer.
+    expect(text).not.toContain("Response rate");
+    expect(text).not.toContain("Confirmed 0 people");
+  });
+
+  it("says nobody has answered yet, with the headcounts still on screen", async () => {
+    const host = await createUser();
+    const event = await createEvent(host.id, { title: "Early Days" });
+    await household(event.id, "The Ferreiras");
+    await household(event.id, "The Haddads");
+
+    const text = readable(await render(event.id, { token: host.token }));
+
+    expect(text).toContain("Nobody has answered yet");
+    // Still the real figures, not an empty page: zero people confirmed out of
+    // two households invited is the honest state of things.
+    expect(text).toContain("Confirmed 0 people");
+    expect(text).toContain("Invited 2 households");
+    // And the households themselves are listed, so the host can chase them.
+    expect(text).toContain("The Ferreiras");
   });
 
   it("shows each household's guests, message and when they answered", async () => {

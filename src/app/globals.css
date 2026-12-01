@@ -185,6 +185,12 @@
   --text-2xl--line-height: 1.2;
   --text-3xl: 2.25rem;
   --text-3xl--line-height: 1.15;
+  /* A seventh step, added rather than reached for: the host dashboard's
+     confirmed headcount is the one number on that page a caterer is given, and
+     it has to out-shout a page full of `text-2xl` headings. Nothing else in the
+     app should need it. */
+  --text-4xl: 3rem;
+  --text-4xl--line-height: 1.05;
 
   /* ---- Motion ---------------------------------------------------------- */
   /* Two animations, both for the dialog. Declared here rather than pulling in

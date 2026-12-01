@@ -1,5 +1,7 @@
 import { sameSitePath, DEFAULT_LANDING } from "@/auth/credentials-request";
 import { MIN_PASSWORD_LENGTH } from "@/services/auth";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 /**
  * The form both the sign-in and signup pages use.
@@ -9,7 +11,20 @@ import { MIN_PASSWORD_LENGTH } from "@/services/auth";
  * `type="password"`, that neither field's value is ever rendered back into the
  * markup, and that `next` is sanitised before it reaches an attribute.
  *
- * Unstyled on purpose — see the note on the sign-in page.
+ * **It works with JavaScript off and must keep doing so.** That rules a few
+ * things out and they are not negotiable here:
+ *
+ *   - No `onSubmit`, no `fetch`, no server action. A plain
+ *     `<form method="post">` to the same route handler the API exposes.
+ *   - No client component anywhere in the tree — not even for a label. The
+ *     design system's `Label` is Radix-based and carries `"use client"`, so
+ *     these pages use a plain `<label>` with the same token classes. `Button`
+ *     and `Input` are server-safe and are used as-is.
+ *   - Nothing Radix. A Radix `Select` or `Checkbox` renders a hidden input it
+ *     populates with script, which submits nothing when there is no script.
+ *
+ * Styling is design-system tokens only (see `src/app/globals.css`); there is no
+ * colour literal here and nothing arbitrary.
  */
 
 /** A single search param, since Next hands them over as string | string[]. */
@@ -41,6 +56,8 @@ const MESSAGES: Record<string, string> = {
 
 const FALLBACK = "That did not work. Please check the details and try again.";
 
+const FIELD_LABEL = "block text-sm font-medium text-foreground";
+
 export function CredentialsForm({
   action,
   submitLabel,
@@ -65,13 +82,19 @@ export function CredentialsForm({
   return (
     <>
       {error ? (
-        // `role="alert"` so a screen reader announces it on arrival; the person
-        // has just been bounced back here and the reason is the only new thing
-        // on the page.
-        <p role="alert">{MESSAGES[error] ?? FALLBACK}</p>
+        /*
+          The styling goes on the wrapper, not on the alert itself. `role="alert"`
+          is what makes a screen reader announce this on arrival — the person has
+          just been bounced back here and the reason is the only new thing on the
+          page — and keeping the element bare keeps that attribute the whole of
+          what the element says.
+        */
+        <div className="mb-4 rounded-md border border-destructive bg-destructive/10 px-4 py-3 text-sm text-foreground">
+          <p role="alert">{MESSAGES[error] ?? FALLBACK}</p>
+        </div>
       ) : null}
 
-      <form method="post" action={action}>
+      <form className="grid gap-4" method="post" action={action}>
         {/*
           The destination travels in a hidden field rather than staying in this
           page's query string, so the POST carries it without the browser
@@ -79,16 +102,17 @@ export function CredentialsForm({
         */}
         <input type="hidden" name="next" value={landing} />
 
-        <p>
-          <label htmlFor="email">Email</label>
-          <br />
+        <div className="grid gap-1.5">
+          <label className={FIELD_LABEL} htmlFor="email">
+            Email
+          </label>
           {/*
             The submitted email is deliberately *not* echoed back into `value`
             after a failure. Re-filling the field would be a small kindness and
             would put the address into a page that is also reached by anyone who
             follows the browser's back button on a shared machine.
           */}
-          <input
+          <Input
             id="email"
             name="email"
             type="email"
@@ -96,12 +120,13 @@ export function CredentialsForm({
             required
             maxLength={320}
           />
-        </p>
+        </div>
 
-        <p>
-          <label htmlFor="password">Password</label>
-          <br />
-          <input
+        <div className="grid gap-1.5">
+          <label className={FIELD_LABEL} htmlFor="password">
+            Password
+          </label>
+          <Input
             id="password"
             name="password"
             type="password"
@@ -111,14 +136,18 @@ export function CredentialsForm({
             maxLength={1024}
           />
           {requireMinLength ? (
-            <>
-              <br />
-              <small>At least {MIN_PASSWORD_LENGTH} characters.</small>
-            </>
+            <p
+              className="text-xs text-muted-foreground"
+              id="password-requirement"
+            >
+              At least {MIN_PASSWORD_LENGTH} characters.
+            </p>
           ) : null}
-        </p>
+        </div>
 
-        <button type="submit">{submitLabel}</button>
+        <Button type="submit" size="lg">
+          {submitLabel}
+        </Button>
       </form>
     </>
   );

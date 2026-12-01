@@ -1,9 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { CredentialsForm, oneOf } from "@/app/signin/credentials-form";
+import { AuthShell } from "@/app/signin/auth-shell";
 
 /**
- * Create an account. Unstyled for the same reason the sign-in page is — the
- * design system ticket re-skins every page at once.
+ * Create an account. The same frame and the same form as sign-in, deliberately
+ * — they are one page with different words, and a visible difference between
+ * them would read as a difference in what they do. It works without JavaScript
+ * for the same reasons; see `credentials-form.tsx`.
  */
 
 export const dynamic = "force-dynamic";
@@ -27,8 +30,15 @@ export default async function SignUpPage({
   const search = await searchParams;
 
   return (
-    <main>
-      <h1>Create an account</h1>
+    <AuthShell
+      heading="Create an account"
+      subheading="To invite households and see who is coming."
+      footer={
+        <>
+          Already have one? <a className="underline" href="/signin">Sign in</a>.
+        </>
+      }
+    >
       <CredentialsForm
         action="/api/v1/auth/signup"
         submitLabel="Create account"
@@ -39,9 +49,6 @@ export default async function SignUpPage({
         autoComplete="new-password"
         requireMinLength
       />
-      <p>
-        Already have one? <a href="/signin">Sign in</a>.
-      </p>
-    </main>
+    </AuthShell>
   );
 }

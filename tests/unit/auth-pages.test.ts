@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import SignInPage from "@/app/signin/page";
@@ -10,9 +12,9 @@ import { MIN_PASSWORD_LENGTH } from "@/services/auth";
  *
  * The assertions are about what the markup *does* — where the form posts, that
  * the password field is a password field, that nothing is echoed back — not
- * about how it looks. These pages are deliberately unstyled and a later ticket
- * re-skins every page in the app at once; none of these should break when it
- * does.
+ * about how it looks. These pages are now built on the design system (KAN-21),
+ * and not one assertion below changed when they were; that is the point of
+ * having written them this way.
  */
 type Search = Record<string, string | string[] | undefined>;
 
@@ -38,6 +40,64 @@ function alertText(html: string): string {
   expect(match).toBeTruthy();
   return match![1].toLowerCase();
 }
+
+/**
+ * Every `src/` module reachable from `entry` by a static import, `entry`
+ * included.
+ *
+ * This exists because `renderToStaticMarkup` cannot tell a server component
+ * from a client one — it renders both to the same markup and emits no script
+ * tag either way. So "no `<script`" does not actually prove these pages work
+ * with scripting off; a Radix `Label` or a `Select` dropped in here would sail
+ * past it and then quietly submit nothing in a browser with JavaScript
+ * disabled. Reading the directives is the only check that sees it.
+ */
+function reachableSources(entry: string): string[] {
+  const root = path.resolve(import.meta.dirname, "../../src");
+  const seen = new Set<string>();
+  const sources: string[] = [];
+
+  const resolve = (specifier: string): string | null => {
+    const base = specifier.startsWith("@/")
+      ? path.join(root, specifier.slice(2))
+      : null;
+    if (base === null) return null; // a package, not ours
+    for (const candidate of [`${base}.tsx`, `${base}.ts`]) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  const visit = (file: string) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = fs.readFileSync(file, "utf8");
+    sources.push(`${path.relative(root, file)}\n${source}`);
+    for (const match of source.matchAll(/from\s+"(@\/[^"]+)"/g)) {
+      const next = resolve(match[1]);
+      if (next) visit(next);
+    }
+  };
+
+  visit(path.join(root, entry));
+  return sources;
+}
+
+describe.each([
+  ["signin", "app/signin/page.tsx"],
+  ["signup", "app/signup/page.tsx"],
+])("the %s page's component tree", (_name, entry) => {
+  it("contains no client component, so it renders with scripting off", () => {
+    const offenders = reachableSources(entry)
+      .filter((source) => /^[^\n]*\n\s*["']use client["']/.test(source))
+      .map((source) => source.split("\n")[0]);
+
+    // If this fails, something in the tree needs the browser to work. The
+    // design system's `Label` is the likely culprit: it is Radix-based and
+    // carries the directive. Use a plain `<label>` with the same token classes.
+    expect(offenders).toEqual([]);
+  });
+});
 
 describe("the sign-in page", () => {
   it("posts email and password to the sign-in endpoint", async () => {
@@ -151,5 +211,11 @@ describe("the signup page", () => {
 
   it("offers a way to the sign-in page", async () => {
     expect(await signUp()).toContain('href="/signin"');
+  });
+
+  it("works without JavaScript, like sign-in", async () => {
+    const html = await signUp();
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("onsubmit");
   });
 });
