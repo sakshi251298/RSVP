@@ -1,0 +1,298 @@
+import { describe, it, expect } from "vitest";
+import { and, eq } from "drizzle-orm";
+import { renderToStaticMarkup } from "react-dom/server";
+import { POST } from "@/app/invite/[token]/respond/route";
+import InvitePage from "@/app/invite/[token]/page";
+import { getDb } from "@/db/client";
+import { rsvps } from "@/db/schema";
+import { deriveToken } from "@/lib/tokens";
+import { buildRequest } from "../helpers/call";
+import {
+  createUser,
+  createFamily,
+  createFamilyMember,
+  createEvent,
+  createInvitation,
+} from "../helpers/factories";
+
+/**
+ * The invitation form without JavaScript.
+ *
+ * Guests open these links from email clients and locked-down browsers, so the
+ * form is a plain `<form method="post">` against a route handler — the same
+ * arrangement the sign-in page uses, and for the same reason. The client
+ * component on top of it only makes the fields react; it never owns the
+ * submission.
+ *
+ * These tests are that guarantee. They post `application/x-www-form-urlencoded`
+ * with no client code in the loop at all, and they check the markup actually
+ * names a POST target, because a form React would have to submit for us is a
+ * form that does not submit here.
+ */
+
+let ip = 0;
+const nextIp = () => `203.0.113.${(ip += 1) % 250}`;
+
+async function invited(overrides: Parameters<typeof createEvent>[1] = {}) {
+  const host = await createUser();
+  const guest = await createUser();
+  const event = await createEvent(host.id, {
+    title: "Diwali at the Patels",
+    maxPartySize: 8,
+    ...overrides,
+  });
+  const family = await createFamily(guest.id, { name: "The Patels" });
+  await createFamilyMember(family.id, { name: "Asha" });
+  const { token, responseToken } = await createInvitation(event.id, family.id);
+  return { event, family, token, responseToken };
+}
+
+/** A browser form post: urlencoded, no JSON, no JavaScript. */
+async function postForm(
+  token: string,
+  fields: [string, string][],
+): Promise<Response> {
+  const body = new URLSearchParams(fields).toString();
+  return POST(
+    buildRequest({
+      url: `/invite/${token}/respond`,
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body,
+      ip: nextIp(),
+    }),
+    { params: Promise.resolve({ token }) },
+  );
+}
+
+async function render(
+  token: string,
+  search: Record<string, string> = {},
+): Promise<string> {
+  const element = await InvitePage({
+    params: Promise.resolve({ token }),
+    searchParams: Promise.resolve(search),
+  });
+  return renderToStaticMarkup(element);
+}
+
+describe("the form a guest can submit with scripting disabled", () => {
+  it("posts to a route handler rather than relying on client code", async () => {
+    const { responseToken } = await invited();
+    const html = await render(responseToken);
+
+    expect(html).toContain('method="post"');
+    expect(html).toContain(`/invite/${responseToken}/respond`);
+    // Nothing in the markup may depend on a fetch to get the answer in.
+    expect(html).toContain('type="submit"');
+  });
+
+  it("saves a household's answer from a urlencoded post", async () => {
+    const { event, family, responseToken } = await invited();
+
+    const response = await postForm(responseToken, [
+      ["status", "YES"],
+      ["partySize", "3"],
+      ["attendeeName", "Asha"],
+      ["attendeeName", "Ravi"],
+      ["attendeeName", "Meera"],
+      ["message", "Bringing dessert"],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(
+      `/invite/${responseToken}?sent=1`,
+    );
+
+    const [saved] = await getDb()
+      .select()
+      .from(rsvps)
+      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
+    expect(saved.status).toBe("YES");
+    expect(saved.partySize).toBe(3);
+    expect(saved.message).toBe("Bringing dessert");
+  });
+
+  it("drops blank name rows rather than refusing the answer", async () => {
+    const { event, family, responseToken } = await invited();
+
+    const response = await postForm(responseToken, [
+      ["status", "YES"],
+      ["partySize", "1"],
+      ["attendeeName", "Asha"],
+      ["attendeeName", ""],
+      ["attendeeName", "   "],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain("sent=1");
+    const [saved] = await getDb()
+      .select()
+      .from(rsvps)
+      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
+    expect(saved.partySize).toBe(1);
+  });
+
+  it("sends a general-link guest on to their own response link", async () => {
+    const host = await createUser();
+    const event = await createEvent(host.id, { title: "Block party" });
+    const general = deriveToken(
+      "event-general",
+      event.id,
+      event.generalLinkTokenVersion,
+    );
+
+    const response = await postForm(general, [
+      ["status", "YES"],
+      ["partySize", "2"],
+      ["householdName", "The Okonkwos"],
+    ]);
+
+    expect(response.status).toBe(303);
+    const location = response.headers.get("location") ?? "";
+    // Their own link, not the general one — coming back on the general link
+    // would start a second household.
+    expect(location).toMatch(/^\/invite\/[^?]+\?sent=1$/);
+    expect(location).not.toContain(general);
+  });
+
+  it("sends a broken rule back to the form, naming it, and writes nothing", async () => {
+    const { event, family, responseToken } = await invited({ maxPartySize: 4 });
+
+    const response = await postForm(responseToken, [
+      ["status", "YES"],
+      ["partySize", "9"],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(
+      `/invite/${responseToken}?error=PARTY_SIZE_ABOVE_MAXIMUM`,
+    );
+
+    const rows = await getDb()
+      .select()
+      .from(rsvps)
+      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
+    expect(rows).toHaveLength(0);
+  });
+
+  it("refuses a post from the household's view link", async () => {
+    const { token } = await invited();
+    const response = await postForm(token, [
+      ["status", "YES"],
+      ["partySize", "1"],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain(
+      "error=VIEW_LINK_CANNOT_SUBMIT",
+    );
+  });
+
+  /**
+   * With scripting off, choosing "no" cannot fold away the party-size and name
+   * fields, so they arrive still holding what they were pre-filled with. A no
+   * carries no numbers, and a guest must not be refused over fields that were
+   * never relevant to the answer they gave — the same normalisation this
+   * form's client code has always done before posting.
+   */
+  it("accepts a no that still carries the pre-filled numbers", async () => {
+    const { event, family, responseToken } = await invited();
+
+    const response = await postForm(responseToken, [
+      ["status", "NO"],
+      ["partySize", "3"],
+      ["attendeeName", "Asha"],
+      ["attendeeName", "Ravi"],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain("sent=1");
+
+    const [saved] = await getDb()
+      .select()
+      .from(rsvps)
+      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
+    expect(saved.status).toBe("NO");
+    expect(saved.partySize).toBe(0);
+  });
+
+  it("refuses a post with no answer in it", async () => {
+    const { responseToken } = await invited();
+    const response = await postForm(responseToken, [["partySize", "2"]]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain("error=STATUS_REQUIRED");
+  });
+
+  it("refuses a post against a link that opens nothing", async () => {
+    const response = await postForm("not-a-real-token", [
+      ["status", "NO"],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain(
+      "error=INVITATION_NOT_FOUND",
+    );
+  });
+
+  it("treats a blank party size as 'not sure yet' rather than zero", async () => {
+    const { event, family, responseToken } = await invited();
+
+    const response = await postForm(responseToken, [
+      ["status", "MAYBE"],
+      ["partySize", ""],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain("sent=1");
+    const [saved] = await getDb()
+      .select()
+      .from(rsvps)
+      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
+    expect(saved.status).toBe("MAYBE");
+    expect(saved.partySize).toBeNull();
+  });
+});
+
+describe("what the page says after a post, with no client code to say it", () => {
+  it("confirms a saved answer on the page the redirect lands on", async () => {
+    const { responseToken } = await invited();
+    await postForm(responseToken, [
+      ["status", "YES"],
+      ["partySize", "2"],
+    ]);
+
+    const html = await render(responseToken, { sent: "1" });
+    expect(html.toLowerCase()).toContain("saved");
+    // And the answer itself is read back, so the confirmation is checkable.
+    expect(html).toContain("YES");
+  });
+
+  it("explains a refusal in the guest's words, not a code", async () => {
+    const { responseToken } = await invited({ maxPartySize: 4 });
+    const html = await render(responseToken, {
+      error: "PARTY_SIZE_ABOVE_MAXIMUM",
+    });
+
+    expect(html).toContain('role="alert"');
+    expect(html.toLowerCase()).toContain("at most");
+    expect(html).not.toContain("PARTY_SIZE_ABOVE_MAXIMUM");
+  });
+
+  it("says something useful for a code it does not recognise", async () => {
+    const { responseToken } = await invited();
+    const html = await render(responseToken, { error: "<script>" });
+
+    expect(html).toContain('role="alert"');
+    expect(html).not.toContain("<script>");
+  });
+
+  it("still renders without any search params at all", async () => {
+    const { responseToken } = await invited();
+    const element = await InvitePage({
+      params: Promise.resolve({ token: responseToken }),
+    });
+    expect(renderToStaticMarkup(element)).toContain("Diwali at the Patels");
+  });
+});
