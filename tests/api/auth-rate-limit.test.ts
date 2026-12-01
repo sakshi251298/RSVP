@@ -171,6 +171,20 @@ describe("sign-in rate limiting", () => {
 
     expect(onReal.status).toBe(429);
     expect(onFiction.status).toBe(429);
-    expect(await onReal.text()).toBe(await onFiction.text());
+
+    // Everything in the refusal must match, except the countdown. The two
+    // windows opened at different moments, so `retryAfterSeconds` legitimately
+    // differs by a second or so — and comparing the raw bodies made this test
+    // fail whenever the two requests straddled a second boundary. That number
+    // says when the window closes, never whether the account exists, so it is
+    // normalised here and checked separately rather than compared.
+    const withoutCountdown = async (response: Response) => {
+      const body = JSON.parse(await response.text());
+      expect(body.error.retryAfterSeconds).toBeGreaterThan(0);
+      body.error.retryAfterSeconds = "<countdown>";
+      return JSON.stringify(body);
+    };
+
+    expect(await withoutCountdown(onReal)).toBe(await withoutCountdown(onFiction));
   });
 });
