@@ -1,18 +1,17 @@
 import type { Metadata, Viewport } from "next";
 import { CredentialsForm, oneOf } from "@/app/signin/credentials-form";
+import { AuthShell } from "@/app/signin/auth-shell";
 
 /**
  * Sign in.
  *
- * **Deliberately unstyled.** KAN-19 is building the design system and a later
- * ticket re-skins every page in the app at once; adding Tailwind or a component
- * library here would mean doing that work twice and conflicting with it.
- *
- * It is a plain `<form method="post">` posting to `/api/v1/auth/signin`, with
- * no JavaScript behind it. That is not only simplicity: it means the page works
- * with scripting off, the password is never held in client-side state, and the
- * one implementation of sign-in is the route handler the API already exposes
- * rather than a server action beside it.
+ * Built on the design system (see `src/app/globals.css`), and still a plain
+ * `<form method="post">` posting to `/api/v1/auth/signin` with no JavaScript
+ * behind it. That is not only simplicity: it means the page works with
+ * scripting off, the password is never held in client-side state, and the one
+ * implementation of sign-in is the route handler the API already exposes rather
+ * than a server action beside it. See the note in `credentials-form.tsx` for
+ * what that rules out of the styling.
  */
 
 export const dynamic = "force-dynamic";
@@ -37,8 +36,15 @@ export default async function SignInPage({
   const search = await searchParams;
 
   return (
-    <main>
-      <h1>Sign in</h1>
+    <AuthShell
+      heading="Sign in"
+      subheading="To see who is coming to your events."
+      footer={
+        <>
+          No account yet? <a className="underline" href="/signup">Create one</a>.
+        </>
+      }
+    >
       <CredentialsForm
         action="/api/v1/auth/signin"
         submitLabel="Sign in"
@@ -46,9 +52,6 @@ export default async function SignInPage({
         error={oneOf(search, "error")}
         autoComplete="current-password"
       />
-      <p>
-        No account yet? <a href="/signup">Create one</a>.
-      </p>
-    </main>
+    </AuthShell>
   );
 }

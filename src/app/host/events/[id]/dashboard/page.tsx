@@ -3,6 +3,10 @@ import { redirect } from "next/navigation";
 import { currentUserFromCookieStore } from "@/auth/session-cookie";
 import { isUuid } from "@/lib/http";
 import { formatInTimeZone, timeZoneAbbreviation } from "@/domain/deadline";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import {
   eventDashboard,
   STATUS_FILTERS,
@@ -10,7 +14,6 @@ import {
   type StatusFilter,
 } from "@/services/dashboard";
 import { CopyLink } from "./copy-link";
-import { dashboardStyles } from "./styles";
 
 /**
  * What the host sees: who is coming, one row per household, and the two numbers
@@ -20,13 +23,38 @@ import { dashboardStyles } from "./styles";
  * them is built from — the page cannot show a total that disagrees with the
  * households it is showing, because they are the same read.
  *
- * **Authentication.** There is still no login flow in this project by ruling,
- * so the page authenticates with the same opaque session the API takes — but
- * it now reads it from an `HttpOnly` cookie, not from `?token=` in the query
- * string. The query-string version put a live credential in browser history,
- * in the server's access log and in every proxy between; this version is not
- * in the URL at all and cannot be read by script on the page. The browser gets
- * the cookie from `POST /api/v1/session`, once, presenting the bearer token.
+ * ## The information hierarchy is the feature
+ *
+ * The host's real question is "how many people are walking through the door",
+ * because that is the number that goes to a caterer. So the page is laid out in
+ * answer to that question and nothing else:
+ *
+ *   1. **People** — confirmed, then tentative. Largest type on the page, in its
+ *      own section under its own heading, with the word "people" under every
+ *      figure. Confirmed carries the accent border; tentative does not, because
+ *      tentative people are not chairs anyone has to buy yet.
+ *   2. **Households** — invited, and the four answers. Deliberately quieter:
+ *      small type, muted chips, and the word "household(s)" on every single
+ *      figure. Never larger than a people figure and never beside one.
+ *   3. **The guest list** — one card per household, because this is read on a
+ *      phone standing in a shop, and a six-column table is not.
+ *
+ * The two bands are never interleaved and no figure appears without its unit.
+ * "12 yes" from twelve households is not twelve chairs, and a host who reads it
+ * as twelve chairs has been failed by this page, not by their own arithmetic.
+ *
+ * **Styling.** Design-system tokens only (see `src/app/globals.css`). This page
+ * used to ship a hand-written inline stylesheet full of hex literals; it is
+ * gone, and the colours now come from semantic tokens, so dark mode and the
+ * per-event accent both work here for free.
+ *
+ * **Authentication.** The page authenticates with the same opaque session the
+ * API takes, read from an `HttpOnly` cookie rather than from `?token=` in the
+ * query string. The query-string version put a live credential in browser
+ * history, in the server's access log and in every proxy between; this version
+ * is not in the URL at all and cannot be read by script on the page. The
+ * browser gets the cookie from `POST /api/v1/session`, once, presenting the
+ * bearer token.
  */
 
 export const dynamic = "force-dynamic";
@@ -44,37 +72,70 @@ export const metadata: Metadata = {
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <>
-      <style dangerouslySetInnerHTML={{ __html: dashboardStyles }} />
-      <main className="wrap">{children}</main>
-    </>
+    <main className="mx-auto w-full max-w-4xl px-4 pt-6 pb-24 sm:px-6 sm:pt-10">
+      {children}
+    </main>
   );
 }
 
-function Stat({
+const SECTION_HEADING =
+  "text-sm font-semibold tracking-wide uppercase text-muted-foreground";
+
+/**
+ * One people figure. The unit sits directly under the number, in its own
+ * element, so that the number is never readable without it.
+ */
+function PeopleStat({
   label,
   value,
-  unit,
+  note,
   primary = false,
 }: {
   label: string;
-  value: number | string;
-  unit: string;
+  value: number;
+  note: string;
   primary?: boolean;
 }) {
   return (
-    <div className={primary ? "stat primary" : "stat"}>
-      <span className="stat-label">{label}</span>
-      <span className="stat-value">{value}</span>
-      <span className="stat-unit">{unit}</span>
+    <div
+      className={
+        primary
+          ? "rounded-lg border-2 border-primary bg-card p-5 shadow-sm"
+          : "rounded-lg border border-border bg-card p-5 shadow-sm"
+      }
+    >
+      <span className={SECTION_HEADING}>{label}</span>
+      <span className="mt-1 block text-4xl font-bold tabular-nums">
+        {value}
+      </span>
+      <span className="block text-base font-medium">people</span>
+      <span className="mt-2 block text-sm text-muted-foreground">{note}</span>
     </div>
+  );
+}
+
+/**
+ * One household figure. Small, muted, and carrying the word "household" — the
+ * whole job of this component is to not look like a `PeopleStat`.
+ */
+function HouseholdFigure({ label, value }: { label: string; value: number }) {
+  return (
+    <li className="flex items-baseline gap-1.5 rounded-md border border-border bg-muted px-3 py-1.5 text-sm">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-semibold tabular-nums">{value}</span>
+      <span className="text-muted-foreground">
+        {value === 1 ? "household" : "households"}
+      </span>
+    </li>
   );
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <p className="field">
-      <span className="field-label">{label}</span>
+    <p className="text-sm">
+      <span className="mr-1.5 text-xs tracking-wide uppercase text-muted-foreground">
+        {label}
+      </span>
       {children}
     </p>
   );
@@ -87,14 +148,28 @@ const STATUS_WORDS: Record<StatusFilter, string> = {
   PENDING: "No answer yet",
 };
 
+/**
+ * The traffic light. These four variants are why `--success` and `--warning`
+ * are in the palette at all — see the note on `Badge`.
+ */
+const STATUS_VARIANTS: Record<
+  StatusFilter,
+  "success" | "destructive" | "warning" | "muted"
+> = {
+  YES: "success",
+  NO: "destructive",
+  MAYBE: "warning",
+  PENDING: "muted",
+};
+
 function Household({ row, timezone }: { row: HouseholdRow; timezone: string }) {
   const status: StatusFilter = row.status ?? "PENDING";
 
   return (
-    <article className="card household">
-      <div className="household-head">
-        <span className="household-name">{row.householdName}</span>
-        <span className={`pill ${status}`}>{STATUS_WORDS[status]}</span>
+    <Card className="mb-3 gap-2 p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-base font-semibold">{row.householdName}</h3>
+        <Badge variant={STATUS_VARIANTS[status]}>{STATUS_WORDS[status]}</Badge>
       </div>
 
       {/* People, named as people — never printed next to a household count. */}
@@ -109,8 +184,10 @@ function Household({ row, timezone }: { row: HouseholdRow; timezone: string }) {
       ) : null}
 
       {row.message ? (
-        <p className="field message">
-          <span className="field-label">Message</span>
+        <p className="text-sm whitespace-pre-wrap">
+          <span className="mr-1.5 text-xs tracking-wide uppercase text-muted-foreground">
+            Message
+          </span>
           {row.message}
         </p>
       ) : null}
@@ -123,7 +200,23 @@ function Household({ row, timezone }: { row: HouseholdRow; timezone: string }) {
       ) : null}
 
       <CopyLink path={row.invitationPath} label="Copy link" />
-    </article>
+    </Card>
+  );
+}
+
+function SignOut() {
+  /*
+    A plain form rather than a link, because signing out ends a session and so
+    must not be reachable by anything that merely prefetches or crawls a URL —
+    and `GET` is exactly what those do.
+  */
+  return (
+    <form method="post" action="/api/v1/auth/signout">
+      <input type="hidden" name="next" value="/signin" />
+      <Button type="submit" variant="outline" size="sm">
+        Sign out
+      </Button>
+    </form>
   );
 }
 
@@ -188,141 +281,242 @@ export default async function DashboardPage({
   if (!result.ok) {
     return (
       <Shell>
-        <div className="card">
-          <h1>Event not found</h1>
-          <p>
+        <Card className="gap-3 p-6">
+          <h1 className="text-xl font-semibold">Event not found</h1>
+          <p className="text-muted-foreground">
             Either this event does not exist, or it is not one of yours. Check
             the link you followed.
           </p>
-        </div>
+          <div>
+            <Button asChild variant="outline" size="sm">
+              <a href="/">Back to the start</a>
+            </Button>
+          </div>
+        </Card>
       </Shell>
     );
   }
 
   const { event, households, summary, filter } = result.value;
   const exportHref = `/api/v1/events/${event.id}/dashboard?format=csv`;
+  const invited = summary.households.invited;
+  const nobodyInvited = invited === 0;
+  const nobodyAnswered = !nobodyInvited && summary.households.responded === 0;
+
+  const generalLink = event.generalLinkToken ? (
+    <section className="mt-10">
+      <h2 className={SECTION_HEADING}>General link</h2>
+      <Card className="mt-3 gap-3 p-4">
+        <p className="text-sm text-muted-foreground">
+          Anyone with this link can answer — each household that does becomes a
+          row in the guest list.
+        </p>
+        <CopyLink
+          path={`/invite/${event.generalLinkToken}`}
+          label="Copy general link"
+        />
+      </Card>
+    </section>
+  ) : null;
+
+  const header = (
+    <header className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h1 className="text-2xl font-bold sm:text-3xl">{event.title}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Who&apos;s coming, as of right now. Times are shown in{" "}
+          {event.timezone}.
+        </p>
+      </div>
+      <SignOut />
+    </header>
+  );
+
+  /*
+    Nobody invited. Four zeroes and a 0% response rate would be a page
+    pretending to have an answer, so the figures are not drawn at all — there is
+    one thing to do here and the page says what it is.
+  */
+  if (nobodyInvited) {
+    return (
+      <Shell>
+        {header}
+        <Card className="mt-8 gap-3 p-6">
+          <h2 className="text-xl font-semibold">No invitations yet</h2>
+          <p className="text-muted-foreground">
+            Nobody has been invited to this event. Invite a household and this
+            page fills in with how many people are coming — one answer per
+            household, counted as people.
+          </p>
+        </Card>
+        {generalLink}
+      </Shell>
+    );
+  }
 
   return (
     <Shell>
+      {header}
+
       {/*
-        Sign out. A plain form rather than a link, because signing out ends a
-        session and so must not be reachable by anything that merely prefetches
-        or crawls a URL — and `GET` is exactly what those do. Unstyled, like
-        the sign-in pages: the design-system ticket re-skins every page at once.
+        BAND ONE: PEOPLE. The caterer's numbers, and the most prominent thing on
+        the page by a wide margin.
       */}
-      <form method="post" action="/api/v1/auth/signout">
-        <input type="hidden" name="next" value="/signin" />
-        <button type="submit">Sign out</button>
-      </form>
+      <section aria-labelledby="headcount-heading" className="mt-8">
+        <h2 id="headcount-heading" className={SECTION_HEADING}>
+          How many people are coming
+        </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          People, not households. This is the figure to give a caterer.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <PeopleStat
+            label="Confirmed"
+            value={summary.attendees.confirmed}
+            note={`Named by the ${summary.households.yes === 1 ? "1 household" : `${summary.households.yes} households`} that said yes.`}
+            primary
+          />
+          <PeopleStat
+            label="Tentative"
+            value={summary.attendees.tentative}
+            note="From maybe answers. Never added into confirmed."
+          />
+        </div>
 
-      <h1>{event.title}</h1>
-      <p className="sub">
-        Who&apos;s coming, as of right now. Times are shown in {event.timezone}.
-      </p>
-
-      {/* The caterer's numbers. People and households are never added together,
-          and each says which it is under its own figure. */}
-      <section className="headline" aria-label="Headcount">
-        <Stat
-          label="Confirmed"
-          value={summary.attendees.confirmed}
-          unit="people"
-          primary
-        />
-        <Stat
-          label="Tentative"
-          value={summary.attendees.tentative}
-          unit="people (maybe)"
-        />
-        <Stat
-          label="Responded"
-          value={summary.households.responded}
-          unit="households"
-        />
-        <Stat
-          label="Invited"
-          value={summary.households.invited}
-          unit="households"
-        />
+        {nobodyAnswered ? (
+          <p
+            role="status"
+            className="mt-3 rounded-md border border-border bg-muted px-4 py-3 text-sm"
+          >
+            <span className="font-semibold">Nobody has answered yet.</span>{" "}
+            Every invited household is still to reply, so both figures above are
+            zero rather than unknown.
+          </p>
+        ) : null}
       </section>
 
-      <ul className="counts" aria-label="Households by answer">
-        <li>
-          Yes <span className="n">{summary.households.yes}</span> households
-        </li>
-        <li>
-          No <span className="n">{summary.households.no}</span> households
-        </li>
-        <li>
-          Maybe <span className="n">{summary.households.maybe}</span> households
-        </li>
-        <li>
-          No answer yet <span className="n">{summary.households.pending}</span>{" "}
-          households
-        </li>
-      </ul>
+      {/*
+        BAND TWO: HOUSEHOLDS. A different kind of number, so it gets a different
+        heading, smaller type, a muted surface, and its unit spelled out on
+        every single figure.
+      */}
+      <section aria-labelledby="households-heading" className="mt-8">
+        <h2 id="households-heading" className={SECTION_HEADING}>
+          Households
+        </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          One invitation and one answer per household. These count families, not
+          people.
+        </p>
+        <ul className="mt-3 flex flex-wrap gap-2">
+          <HouseholdFigure label="Invited" value={invited} />
+          <HouseholdFigure label="Yes" value={summary.households.yes} />
+          <HouseholdFigure label="No" value={summary.households.no} />
+          <HouseholdFigure label="Maybe" value={summary.households.maybe} />
+          <HouseholdFigure
+            label="No answer yet"
+            value={summary.households.pending}
+          />
+        </ul>
 
-      <p className="rate">
-        Response rate {summary.responseRate.percent}% —{" "}
-        {summary.responseRate.respondedHouseholds} of{" "}
-        {summary.responseRate.invitedHouseholds} households have answered.
-      </p>
-
-      <h2>Guest list</h2>
-
-      <form className="controls" method="get">
-        <input
-          type="search"
-          name="q"
-          defaultValue={filter.query ?? ""}
-          placeholder="Search households, guests or messages"
-          aria-label="Search the guest list"
-        />
-        <select
-          name="status"
-          defaultValue={statuses?.join(",") ?? ""}
-          aria-label="Filter by answer"
-        >
-          <option value="">All answers</option>
-          <option value="YES">Coming</option>
-          <option value="MAYBE">Maybe</option>
-          <option value="NO">Not coming</option>
-          <option value="PENDING">No answer yet</option>
-        </select>
-        <button type="submit">Apply</button>
-        <a className="export" href={exportHref} download>
-          Export CSV
-        </a>
-      </form>
-
-      <p className="sub">
-        Showing {filter.matchedHouseholds} of {summary.households.invited}{" "}
-        households.
-      </p>
-
-      {households.length === 0 ? (
-        <p className="card empty">No households match that.</p>
-      ) : (
-        households.map((row) => (
-          <Household key={row.invitationId} row={row} timezone={event.timezone} />
-        ))
-      )}
-
-      {event.generalLinkToken ? (
-        <>
-          <h2>General link</h2>
-          <div className="card">
-            <p className="field">
-              Anyone with this link can answer — each household that does
-              becomes a row above.
-            </p>
-            <CopyLink
-              path={`/invite/${event.generalLinkToken}`}
-              label="Copy general link"
+        <div className="mt-4">
+          <div
+            role="progressbar"
+            aria-valuenow={summary.responseRate.percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Households that have answered"
+            className="h-2 w-full overflow-hidden rounded-full bg-muted"
+          >
+            {/*
+              A data-driven width, not a hand-picked one: there is no Tailwind
+              utility for "whatever percent answered", and an arbitrary value
+              class could not express it either.
+            */}
+            <div
+              className="h-full rounded-full bg-primary"
+              style={{ width: `${summary.responseRate.percent}%` }}
             />
           </div>
-        </>
-      ) : null}
+          <p className="mt-2 text-sm text-muted-foreground">
+            Response rate {summary.responseRate.percent}% —{" "}
+            {summary.responseRate.respondedHouseholds} of{" "}
+            {summary.responseRate.invitedHouseholds} households have answered.
+          </p>
+        </div>
+      </section>
+
+      {/* BAND THREE: THE LIST. */}
+      <section className="mt-10">
+        <h2 className="text-xl font-semibold">Guest list</h2>
+
+        <form className="mt-3 grid gap-2 sm:grid-cols-4" method="get">
+          <Input
+            className="sm:col-span-2"
+            type="search"
+            name="q"
+            defaultValue={filter.query ?? ""}
+            placeholder="Search households, guests or messages"
+            aria-label="Search the guest list"
+          />
+          {/*
+            A native `<select>`, styled with tokens. shadcn's Select is Radix
+            and submits nothing without JavaScript; this form is a plain GET and
+            stays one.
+          */}
+          <select
+            name="status"
+            defaultValue={statuses?.join(",") ?? ""}
+            aria-label="Filter by answer"
+            className="min-h-11 w-full rounded-md border border-input bg-card px-3 py-2 text-base text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            <option value="">All answers</option>
+            <option value="YES">Coming</option>
+            <option value="MAYBE">Maybe</option>
+            <option value="NO">Not coming</option>
+            <option value="PENDING">No answer yet</option>
+          </select>
+          <div className="flex gap-2">
+            <Button type="submit" className="flex-1">
+              Apply
+            </Button>
+            <Button asChild variant="outline" className="flex-1">
+              <a href={exportHref} download>
+                Export CSV
+              </a>
+            </Button>
+          </div>
+        </form>
+
+        <p className="mt-3 mb-3 text-sm text-muted-foreground">
+          Showing {filter.matchedHouseholds} of {invited} households.
+        </p>
+
+        {households.length === 0 ? (
+          <Card className="gap-2 p-6">
+            <h3 className="text-base font-semibold">No households match that</h3>
+            <p className="text-sm text-muted-foreground">
+              Nothing here matches that search or filter. Clear them to see all{" "}
+              {invited} invited households.
+            </p>
+            <div>
+              <Button asChild variant="outline" size="sm">
+                <a href={`/host/events/${event.id}/dashboard`}>Clear filters</a>
+              </Button>
+            </div>
+          </Card>
+        ) : (
+          households.map((row) => (
+            <Household
+              key={row.invitationId}
+              row={row}
+              timezone={event.timezone}
+            />
+          ))
+        )}
+      </section>
+
+      {generalLink}
     </Shell>
   );
 }

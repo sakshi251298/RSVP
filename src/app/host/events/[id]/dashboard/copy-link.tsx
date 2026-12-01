@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
+
 /**
  * One-click copy of a link.
  *
@@ -30,11 +32,21 @@ export function CopyLink({ path, label }: { path: string; label: string }) {
   }
 
   return (
-    <span className="link-row">
-      <code className="link">{path}</code>
-      <button type="button" className="copy" onClick={copy}>
+    <span className="mt-1 flex flex-wrap items-center gap-2">
+      <code className="rounded-sm bg-muted px-2 py-1 font-mono text-xs break-all text-muted-foreground">
+        {path}
+      </code>
+      <Button type="button" variant="outline" size="sm" onClick={copy}>
         {copied ? "Copied" : label}
-      </button>
+      </Button>
+      {/*
+        Announced rather than only recoloured, because the only feedback a copy
+        gives is that the word changed, and a screen-reader user watching the
+        button has no way to notice that.
+      */}
+      <span role="status" aria-live="polite" className="sr-only">
+        {copied ? "Link copied to the clipboard" : ""}
+      </span>
     </span>
   );
 }
