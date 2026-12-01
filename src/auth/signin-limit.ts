@@ -1,6 +1,6 @@
 import {
   clientIp,
-  rateLimit,
+  rateLimitAsync,
   type RateLimitRule,
 } from "@/lib/rate-limit";
 import { normalizeEmail } from "@/services/auth";
@@ -8,12 +8,21 @@ import { normalizeEmail } from "@/services/auth";
 /**
  * How many sign-in attempts, from whom, before we stop answering.
  *
- * This uses the limiter that already exists — `rateLimit` from
+ * This uses the limiter that already exists — `rateLimitAsync` from
  * `lib/rate-limit` — and adds no second mechanism. The only thing here is the
  * policy: which buckets a sign-in counts against, and how big they are. The
- * limiter's own file says what it is and is not (fixed window, in memory,
- * per-process, honest about being a speed bump behind a fleet); all of that
- * applies unchanged.
+ * limiter's own file says what it is (fixed window; counters in whichever store
+ * `RATE_LIMIT_STORE` names, shared across instances when that is Redis; refusing
+ * rather than allowing when the store cannot be reached); all of that applies
+ * unchanged.
+ *
+ * **Both buckets go through the shared store.** They were first written against
+ * the synchronous `rateLimit`, which counts in this process whatever the
+ * configuration says — so behind N instances the effective sign-in limit was N
+ * times what is written below, on the one endpoint where password guessing
+ * happens. Moving only one bucket would recreate half of that: per-email alone
+ * leaves a spray unlimited per instance, per-IP alone leaves a distributed
+ * attack on one named account unlimited per instance. So both await.
  *
  * Two buckets, for the two shapes of attack:
  *
@@ -73,7 +82,7 @@ export type SignInCheck =
  * Count this attempt and say whether to answer it.
  *
  * **Every attempt counts, successful ones included.** Counting only failures
- * would be kinder, and it is what most of these look like, but `rateLimit`
+ * would be kinder, and it is what most of these look like, but the limiter
  * counts as it checks — there is no peek — and the alternative was either
  * editing that file or building a second counter beside it. Neither is worth
  * it: the limits above are set well clear of what a person does, so counting
@@ -95,18 +104,34 @@ export type SignInCheck =
  * confirms the attacker is hitting something worth hitting, and it does not
  * say whether the account exists, which would reopen by the back door the
  * oracle the sign-in route closes at the front.
+ *
+ * **It is async because the counters may be across a network**, and it fails
+ * closed for the same reason the public write endpoints do: a store that cannot
+ * be answered produces a refusal, never an allowance. The limiter turns the
+ * outage into a refusal with a few seconds of retry-after, so a blip costs
+ * honest people a retry rather than handing an attacker a window of unlimited
+ * guessing — which, on this endpoint, is precisely the prize.
+ *
+ * The lockout property above is unchanged by that move, in both directions: the
+ * window still rolls on its own with nobody intervening, and the address is
+ * still checked first, so a flood cannot stack its whole volume onto a victim's
+ * email bucket.
  */
-export function checkSignIn(
+export async function checkSignIn(
   request: Request,
   email: string,
   now: number = Date.now(),
-): SignInCheck {
-  const byIp = rateLimit(`signin-ip:${clientIp(request)}`, SIGN_IN_LIMITS.perIp, now);
+): Promise<SignInCheck> {
+  const byIp = await rateLimitAsync(
+    `signin-ip:${clientIp(request)}`,
+    SIGN_IN_LIMITS.perIp,
+    now,
+  );
   if (!byIp.allowed) {
     return { ok: false, retryAfterSeconds: byIp.retryAfterSeconds };
   }
 
-  const byEmail = rateLimit(
+  const byEmail = await rateLimitAsync(
     `signin-email:${normalizeEmail(email)}`,
     SIGN_IN_LIMITS.perEmail,
     now,

@@ -89,7 +89,7 @@ export async function POST(request: Request): Promise<Response> {
 
   // Before the lookup and before the hash: an attempt that is not going to be
   // answered should not cost a database round trip or Argon2id's memory.
-  const allowed = checkSignIn(request, credentials.email);
+  const allowed = await checkSignIn(request, credentials.email);
   if (!allowed.ok) {
     return tooMany(wants, credentials.next, allowed.retryAfterSeconds);
   }

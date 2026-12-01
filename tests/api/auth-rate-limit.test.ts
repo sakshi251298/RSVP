@@ -124,7 +124,8 @@ describe("sign-in rate limiting", () => {
     for (let i = 0; i < SIGN_IN_LIMITS.perIp.limit + 50; i += 1) {
       // An attempt that got past the address check is one that was charged to
       // the email; one refused on the address never reached that bucket.
-      if (checkSignIn(fromIp(flood), email, now).ok) emailAttemptsCharged += 1;
+      const allowed = await checkSignIn(fromIp(flood), email, now);
+      if (allowed.ok) emailAttemptsCharged += 1;
     }
 
     // Exactly the email allowance was spendable, not the flood's whole volume.
@@ -140,15 +141,15 @@ describe("sign-in rate limiting", () => {
     const now = Date.now();
 
     for (let i = 0; i < SIGN_IN_LIMITS.perEmail.limit; i += 1) {
-      expect(checkSignIn(fromIp(ip), email, now).ok).toBe(true);
+      expect((await checkSignIn(fromIp(ip), email, now)).ok).toBe(true);
     }
-    const refused = checkSignIn(fromIp(ip), email, now);
+    const refused = await checkSignIn(fromIp(ip), email, now);
     expect(refused.ok).toBe(false);
     expect(refused.ok === false && refused.retryAfterSeconds).toBeGreaterThan(0);
 
     // One window later, from the same address, the person is let back in.
     const later = now + SIGN_IN_LIMITS.perEmail.windowMs + 1_000;
-    expect(checkSignIn(fromIp(ip), email, later).ok).toBe(true);
+    expect((await checkSignIn(fromIp(ip), email, later)).ok).toBe(true);
 
     // And the window is short enough to wait out rather than a day-long ban.
     expect(SIGN_IN_LIMITS.perEmail.windowMs).toBeLessThanOrEqual(30 * 60_000);
