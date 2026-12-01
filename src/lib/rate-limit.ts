@@ -32,16 +32,14 @@
  * matters. The other thing a deployment has to declare is how many proxies are
  * in front of it — TRUSTED_PROXY_HOPS, see `clientIp`.
  *
- * ## Two entry points, and why
+ * ## One entry point for real traffic
  *
- * A network store cannot be read synchronously, so the shared-store path is
- * `rateLimitAsync` / `checkPublicWriteAsync`. The original synchronous
- * `rateLimit` / `checkPublicWrite` remain, and remain in-memory whatever
- * `RATE_LIMIT_STORE` says — they cannot be anything else. New callers should
- * use the async pair; the synchronous pair is kept because changing a signature
- * other branches are calling would break them, not because two entry points is
- * a good end state. Collapsing them is a follow-up, and it is a change to every
- * caller rather than to this file.
+ * A network store cannot be read synchronously, so everything that limits an
+ * actual request goes through `rateLimitAsync` / `checkPublicWriteAsync`: both
+ * public write routes, and sign-in (`auth/signin-limit`). The synchronous
+ * `checkPublicWrite` is gone — it had no callers left — and synchronous
+ * `rateLimit` survives only as the in-memory test seam described at its own
+ * definition. Nothing that serves a request may use it.
  */
 
 import {
@@ -80,9 +78,27 @@ export const PUBLIC_WRITE_LIMITS = {
 const processWindows = new MemoryWindows();
 
 /**
- * Count one request against `key` and say whether it may proceed.
+ * Count one request against `key` in **this process's memory**, and say whether
+ * it may proceed.
  *
- * In-process only, by construction — see the note at the top of the file.
+ * ## Read this before calling it
+ *
+ * **It ignores `RATE_LIMIT_STORE` entirely.** Configure Redis, and this function
+ * still counts in a map local to this process — a synchronous function cannot
+ * read a network store, so it cannot do anything else. Behind N instances the
+ * effective limit is therefore N times the rule it is given, and the per-IP
+ * bucket means very little under a load balancer. That is the exact hole
+ * `rateLimitAsync` exists to close, and it is how sign-in throttling ended up
+ * per-process for a while (KAN-36).
+ *
+ * **So: no code that serves a request may call this.** As of KAN-36 the only
+ * callers are the unit tests of the in-memory window itself —
+ * `tests/unit/rate-limit.test.ts` and `tests/unit/trusted-proxy.test.ts`, which
+ * exercise window edges, key independence and the bound on the windows map, and
+ * want the memory path on purpose. Every live caller (both public write routes,
+ * sign-in) is on `rateLimitAsync` / `checkPublicWriteAsync`. It is kept rather
+ * than deleted only so those tests can state what they are testing; if they ever
+ * move to the async path, delete this and `windowCount` with them.
  *
  * `now` is a parameter so the window's edges are testable as arguments rather
  * than by waiting a minute. A refused request still does not extend the window:
@@ -547,38 +563,12 @@ export type PublicWriteCheck =
   | { ok: true }
   | { ok: false; retryAfterSeconds: number };
 
-/**
- * The in-process version of the public write check.
- *
- * Kept for callers that cannot await. It reads the in-memory counters whatever
- * `RATE_LIMIT_STORE` says, because a synchronous function cannot consult a
- * network store — prefer `checkPublicWriteAsync`.
- *
- * The address is checked first, and a request refused on the address does not
- * count against the token: otherwise one flooding IP could lock a household
- * out of its own answer — denial of service by proxy.
+/*
+ * The synchronous `checkPublicWrite` was removed in KAN-36. Both public write
+ * routes had already moved to `checkPublicWriteAsync` in KAN-33 and nothing else
+ * called it, so all it could do was offer a future caller a limiter that quietly
+ * ignores `RATE_LIMIT_STORE`.
  */
-export function checkPublicWrite(
-  request: Request,
-  token: string,
-  now: number = Date.now(),
-): PublicWriteCheck {
-  const byIp = rateLimit(`ip:${clientIp(request)}`, PUBLIC_WRITE_LIMITS.perIp, now);
-  if (!byIp.allowed) {
-    return { ok: false, retryAfterSeconds: byIp.retryAfterSeconds };
-  }
-
-  const byToken = rateLimit(
-    `token:${token}`,
-    PUBLIC_WRITE_LIMITS.perToken,
-    now,
-  );
-  if (!byToken.allowed) {
-    return { ok: false, retryAfterSeconds: byToken.retryAfterSeconds };
-  }
-
-  return { ok: true };
-}
 
 /**
  * The refusal. It says only that there were too many requests and when to try
