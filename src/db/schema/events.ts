@@ -35,6 +35,23 @@ export const events = pgTable(
     timezone: text("timezone").notNull().default("UTC"),
     rsvpDeadline: timestamp("rsvp_deadline", { withTimezone: true }),
     maxPartySize: integer("max_party_size"),
+    /**
+     * The host's accent colour for this event, as `#rrggbb`, or null for the
+     * app's own accent.
+     *
+     * The requirements have listed a per-event theme colour from the start and
+     * the column never existed, so `useEventTheme` (KAN-19) and the invitation
+     * page (KAN-20) were both written against a field that was always null.
+     * KAN-23 adds it.
+     *
+     * Normalised on the way in and parsed again on the way out: `theme_color`
+     * carries no check constraint because `src/lib/event-theme.ts` matches a
+     * whitelist and yields no accent for anything else. That is the guarantee
+     * that matters — the value lands inside a `style` attribute, where a CSS
+     * custom property is a hole in React's escaping — and a constraint here
+     * would be a second, weaker copy of it.
+     */
+    themeColor: text("theme_color"),
     status: text("status", { enum: EVENT_STATUSES }).notNull().default("DRAFT"),
     // SHA-256 of the general shareable link token — the lookup key, and what the
     // uniqueness constraint guards.

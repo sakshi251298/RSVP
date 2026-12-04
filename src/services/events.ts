@@ -35,6 +35,12 @@ export interface EventInput {
   status?: EventStatus;
   location?: string | null;
   description?: string | null;
+  /**
+   * The host's accent colour, `#rrggbb`. Normalise with `parseThemeColor`
+   * before it reaches here: anything else is stored and then ignored by every
+   * reader, which is a colour the host believes they chose and cannot see.
+   */
+  themeColor?: string | null;
 }
 
 export interface EventView {
@@ -62,6 +68,8 @@ export interface EventView {
   timezone: string;
   rsvpDeadline: Date | null;
   maxPartySize: number | null;
+  /** `#rrggbb`, or null for the app's own accent. See `lib/event-theme`. */
+  themeColor: string | null;
   status: EventStatus;
   createdAt: Date;
   updatedAt: Date;
@@ -95,6 +103,7 @@ export function toEventView(event: EventRow): EventView {
     timezone: event.timezone,
     rsvpDeadline: event.rsvpDeadline,
     maxPartySize: event.maxPartySize,
+    themeColor: event.themeColor,
     status: event.status,
     createdAt: event.createdAt,
     updatedAt: event.updatedAt,
@@ -177,6 +186,7 @@ export async function createEvent(
       timezone: input.timezone,
       rsvpDeadline: input.rsvpDeadline ?? null,
       maxPartySize: input.maxPartySize ?? null,
+      themeColor: input.themeColor ?? null,
       status: input.status ?? "DRAFT",
     })
     .returning();
@@ -267,6 +277,7 @@ export async function updateEvent(
   if (input.timezone !== undefined) changes.timezone = input.timezone;
   if (input.rsvpDeadline !== undefined) changes.rsvpDeadline = input.rsvpDeadline;
   if (input.maxPartySize !== undefined) changes.maxPartySize = input.maxPartySize;
+  if (input.themeColor !== undefined) changes.themeColor = input.themeColor;
   if (input.status !== undefined) changes.status = input.status;
 
   const [updated] = await getDb()
