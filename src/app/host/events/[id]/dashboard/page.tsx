@@ -208,21 +208,14 @@ function Household({ row, timezone }: { row: HouseholdRow; timezone: string }) {
   );
 }
 
-function SignOut() {
-  /*
-    A plain form rather than a link, because signing out ends a session and so
-    must not be reachable by anything that merely prefetches or crawls a URL —
-    and `GET` is exactly what those do.
-  */
-  return (
-    <form method="post" action="/api/v1/auth/signout">
-      <input type="hidden" name="next" value="/signin" />
-      <Button type="submit" variant="outline" size="sm">
-        Sign out
-      </Button>
-    </form>
-  );
-}
+/*
+  Sign out used to live here, as a form in this page's own header — this was
+  the only host page that had one, because it was the only host page anybody
+  had thought to put one on. KAN-37 gave `/host/**` a navigation bar that
+  carries it on every page, so keeping a second button three pixels from the
+  first would be two controls doing one job. The reasoning for it being a form
+  rather than a link moved with it; see `src/app/host/nav.tsx`.
+*/
 
 export default async function DashboardPage({
   params,
@@ -332,7 +325,6 @@ export default async function DashboardPage({
           {event.timezone}.
         </p>
       </div>
-      <SignOut />
     </header>
   );
 
