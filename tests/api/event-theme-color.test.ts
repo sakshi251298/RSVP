@@ -3,7 +3,7 @@ import { createEvent, getEvent, updateEvent } from "@/services/events";
 import { POST as createEventRoute } from "@/app/api/v1/events/route";
 import { PATCH as patchEventRoute } from "@/app/api/v1/events/[id]/route";
 import { callJson } from "../helpers/call";
-import { invitationPresentation } from "@/app/invite/[token]/presentation";
+import { publicInvitation } from "@/services/public-invitation";
 import { useEventTheme } from "@/lib/event-theme";
 import {
   createUser,
@@ -87,8 +87,14 @@ describe("the event theme colour", () => {
 
   /**
    * The point of the column: a guest holding an invitation link sees the
-   * host's accent. `invitationPresentation` reads the event row, so this is
-   * the wiring KAN-20 built lighting up for the first time.
+   * host's accent.
+   *
+   * It used to be read by `invitationPresentation`, a module in
+   * `src/app/invite` that made its own token-hash lookup because
+   * `PublicEventView` carried neither the colour nor the flyer. KAN-37 widened
+   * the view and deleted the module, so this now reads the field off the one
+   * view the page already had — which is the wiring KAN-20 built, with the
+   * detour taken out of it.
    */
   it("reaches the invitation page, which turns it into accent tokens", async () => {
     const host = await createUser();
@@ -96,10 +102,12 @@ describe("the event theme colour", () => {
     const family = await createFamily(host.id);
     const { token } = await createInvitation(event.id, family.id);
 
-    const presentation = await invitationPresentation(token);
+    const view = await publicInvitation(token);
 
-    expect(presentation.themeColor).toBe("#0f766e");
-    expect(useEventTheme(presentation.themeColor)["--primary"]).toBe("#0f766e");
+    expect(view?.event.themeColor).toBe("#0f766e");
+    expect(useEventTheme(view?.event.themeColor ?? null)["--primary"]).toBe(
+      "#0f766e",
+    );
   });
 });
 

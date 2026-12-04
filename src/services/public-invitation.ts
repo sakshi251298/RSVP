@@ -105,6 +105,33 @@ export interface PublicEventView {
   rsvpDeadline: Date | null;
   maxPartySize: number | null;
   status: EventRow["status"];
+  /**
+   * The host's artwork, and the first thing a guest sees. A public
+   * object-storage URL, so it is no more secret than the page that shows it.
+   *
+   * It is here rather than fetched separately because of what "narrow" is
+   * meant to mean. The narrowness of this view is about *power* — no host
+   * identity, no guest list, no other household's answer, no token the caller
+   * does not already hold — not about field count. The flyer and the accent
+   * colour give away none of those, and leaving them out had a cost: the
+   * implementer of the invitation page was correctly scoped out of this file
+   * and worked around it with a third indexed token-hash lookup in
+   * `src/app/invite/[token]/presentation.ts`, on a `force-dynamic` page that
+   * already made two queries. KAN-37 deleted that module; this is where the
+   * two fields belong.
+   */
+  flyerUrl: string | null;
+  /**
+   * The host's accent colour, as the hex string the column holds, or null.
+   * Presentation and nothing else.
+   *
+   * It is handed over raw rather than parsed here because parsing it is a
+   * security decision, not a formatting one, and it belongs next to the thing
+   * that puts it in a `style` attribute: see the whitelist note on
+   * `lib/event-theme`, which exists because a CSS custom property is a hole in
+   * React's attribute escaping.
+   */
+  themeColor: string | null;
 }
 
 /**
@@ -147,6 +174,8 @@ export function publicEventView(event: EventRow): PublicEventView {
     rsvpDeadline: event.rsvpDeadline,
     maxPartySize: event.maxPartySize,
     status: event.status,
+    flyerUrl: event.flyerUrl,
+    themeColor: event.themeColor,
   };
 }
 

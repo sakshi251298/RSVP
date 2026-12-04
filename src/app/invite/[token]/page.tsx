@@ -11,7 +11,6 @@ import { Badge } from "@/components/ui/badge";
 import { RsvpForm } from "./rsvp-form";
 import { pageStyles } from "./styles";
 import { eventAccent } from "./accent";
-import { invitationPresentation } from "./presentation";
 import { refusalMessage } from "./messages";
 
 /**
@@ -194,7 +193,6 @@ export default async function InvitePage({
   const { event } = invitation;
   const zone = event.timezone;
   const now = new Date();
-  const presentation = await invitationPresentation(token);
 
   const cancelled = event.status === "CANCELLED";
   const unpublished = event.status !== "PUBLISHED" && !cancelled;
@@ -220,7 +218,7 @@ export default async function InvitePage({
   const keepThisLink = saved && invitation.tokenKind === "RESPONSE";
 
   return (
-    <Shell accent={eventAccent(presentation)}>
+    <Shell accent={eventAccent(event)}>
       {/*
         The outcome of a submission comes first, above the event card.
         It used to sit below it, which on a phone meant a guest whose answer
@@ -254,7 +252,7 @@ export default async function InvitePage({
       ) : null}
 
       <article className="overflow-hidden rounded-lg border border-border bg-card text-card-foreground shadow-sm">
-        {presentation.flyerUrl ? (
+        {event.flyerUrl ? (
           /*
            * The host's own artwork, and the first thing a guest sees. Not
            * `next/image`: the URL is object storage the host uploaded to, the
@@ -265,7 +263,7 @@ export default async function InvitePage({
            */
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={presentation.flyerUrl}
+            src={event.flyerUrl}
             /*
              * What it is, not what it is called. The file name is never used —
              * a guest hearing "diwali-final-v3.jpg" has learned nothing — and
