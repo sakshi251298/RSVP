@@ -117,6 +117,12 @@ export default async function EventsPage({
                       </Link>
                       <Link
                         className="text-primary underline-offset-4 hover:underline"
+                        href={`${EVENTS}/${event.id}/invitations`}
+                      >
+                        Invitations
+                      </Link>
+                      <Link
+                        className="text-primary underline-offset-4 hover:underline"
                         href={`${EVENTS}/${event.id}/dashboard`}
                       >
                         Who&apos;s coming
