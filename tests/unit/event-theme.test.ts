@@ -63,8 +63,18 @@ describe("useEventTheme", () => {
     const style = useEventTheme("#7C3AED");
 
     expect(style["--primary"]).toBe("#7c3aed");
-    expect(style["--ring"]).toBe("#7c3aed");
+    /*
+      The ring is a reference rather than a colour, because it has to follow
+      the colour scheme and a `style` attribute cannot hold a media query. The
+      two `--accent-safe-*` values it resolves through are the host's colour
+      clamped to 3:1 against the card in each scheme — a focus ring is a
+      boundary, and a pale accent as a boundary is invisible rather than merely
+      ugly. KAN-22; the arithmetic is in `theme-contrast`.
+    */
+    expect(style["--ring"]).toBe("var(--accent-safe)");
     expect(Object.keys(style).sort()).toEqual([
+      "--accent-safe-dark",
+      "--accent-safe-light",
       "--primary",
       "--primary-foreground",
       "--ring",

@@ -199,7 +199,11 @@ function Household({ row, timezone }: { row: HouseholdRow; timezone: string }) {
         </Field>
       ) : null}
 
-      <CopyLink path={row.invitationPath} label="Copy link" />
+      <CopyLink
+        path={row.invitationPath}
+        label="Copy link"
+        forWhom={row.householdName}
+      />
     </Card>
   );
 }
@@ -447,10 +451,16 @@ export default async function DashboardPage({
       </section>
 
       {/* BAND THREE: THE LIST. */}
-      <section className="mt-10">
-        <h2 className="text-xl font-semibold">Guest list</h2>
+      <section aria-labelledby="guest-list-heading" className="mt-10">
+        <h2 id="guest-list-heading" className="text-xl font-semibold">
+          Guest list
+        </h2>
 
-        <form className="mt-3 grid gap-2 sm:grid-cols-4" method="get">
+        <form
+          className="mt-3 grid gap-2 sm:grid-cols-4"
+          method="get"
+          aria-label="Search and filter the guest list"
+        >
           <Input
             className="sm:col-span-2"
             type="search"
@@ -468,7 +478,17 @@ export default async function DashboardPage({
             name="status"
             defaultValue={statuses?.join(",") ?? ""}
             aria-label="Filter by answer"
-            className="min-h-11 w-full rounded-md border border-input bg-card px-3 py-2 text-base text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
+            /*
+              `ring-ring`, not `ring-ring/40`. A focus indicator at 40% alpha
+              over a white card is the accent diluted to roughly a third of its
+              contrast, which put it under the 3:1 that SC 1.4.11 asks of the
+              one thing telling a keyboard user where they are. KAN-22, which
+              made the same change in `ui/input` and `ui/select` — the search
+              box beside this select is one of those, and a ring that is
+              visible on one control and not its neighbour is worse than
+              either.
+            */
+            className="min-h-11 w-full rounded-md border border-input bg-card px-3 py-2 text-base text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring"
           >
             <option value="">All answers</option>
             <option value="YES">Coming</option>
@@ -506,13 +526,20 @@ export default async function DashboardPage({
             </div>
           </Card>
         ) : (
-          households.map((row) => (
-            <Household
-              key={row.invitationId}
-              row={row}
-              timezone={event.timezone}
-            />
-          ))
+          /*
+            A list, declared as one. The cards used to be a flat run of
+            siblings, which reads to a screen reader as a wall of headings with
+            no sense of how many there are or where you are in them; as a list
+            it is announced as "list, 20 items" and can be stepped through as
+            one. Nothing about the appearance changes.
+          */
+          <ul>
+            {households.map((row) => (
+              <li key={row.invitationId}>
+                <Household row={row} timezone={event.timezone} />
+              </li>
+            ))}
+          </ul>
         )}
       </section>
 

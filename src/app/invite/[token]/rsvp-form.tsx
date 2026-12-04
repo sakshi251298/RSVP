@@ -33,6 +33,17 @@ export interface RsvpFormProps {
   maxPartySize: number | null;
   /** True for a general-link arrival: nobody listed them, so ask who they are. */
   askHouseholdName: boolean;
+  /**
+   * The refusal code from the query string, if the last submission was
+   * refused, and the id of the element that says so in words.
+   *
+   * The form renders no message — there is one sentence per outcome and the
+   * page owns it (`./messages`). All it does with these is mark the field the
+   * refusal is about as invalid and point it at that sentence, so a guest who
+   * cannot see the red box still learns which of four fields to go back to.
+   */
+  errorCode?: string | null;
+  errorMessageId?: string;
   currentResponse: {
     status: "YES" | "NO" | "MAYBE";
     partySize: number | null;
@@ -40,6 +51,20 @@ export interface RsvpFormProps {
     attendeeNames: string[];
   } | null;
 }
+
+/**
+ * Which field a refusal is about. The codes are the domain's own; anything not
+ * listed belongs to no single field, which is the honest answer for an
+ * unreadable body or a rate limit.
+ */
+const ERROR_FIELD: Record<string, "status" | "partySize" | "attendees"> = {
+  STATUS_REQUIRED: "status",
+  PARTY_SIZE_REQUIRED: "partySize",
+  PARTY_SIZE_TOO_SMALL: "partySize",
+  PARTY_SIZE_NOT_ZERO: "partySize",
+  PARTY_SIZE_ABOVE_MAXIMUM: "partySize",
+  ATTENDEE_NAMES_INCONSISTENT: "attendees",
+};
 
 type Choice = "YES" | "NO" | "MAYBE" | "";
 
@@ -71,6 +96,8 @@ export function RsvpForm({
   householdMembers,
   maxPartySize,
   askHouseholdName,
+  errorCode,
+  errorMessageId,
   currentResponse,
 }: RsvpFormProps) {
   const initialSize =
@@ -86,6 +113,33 @@ export function RsvpForm({
   const [sending, setSending] = useState(false);
 
   const showParty = status !== "NO";
+
+  /**
+   * The field the refusal is about, and the two attributes that say so.
+   *
+   * `aria-describedby` points at the sentence the page already rendered rather
+   * than at a copy, so there is one set of words per outcome here too.
+   */
+  const faulty = errorCode ? ERROR_FIELD[errorCode] : undefined;
+
+  /**
+   * The ARIA for one field: its own help text, plus the refusal when the
+   * refusal is about this field. Both ids go into one `aria-describedby`,
+   * because a second attribute would silently replace the first.
+   */
+  function fieldAria(
+    field: "status" | "partySize" | "attendees" | "householdName" | "message",
+    helpId: string,
+  ) {
+    const broken = faulty === field;
+    const ids = [helpId, broken && errorMessageId ? errorMessageId : null]
+      .filter(Boolean)
+      .join(" ");
+    return {
+      "aria-describedby": ids,
+      ...(broken ? { "aria-invalid": true as const } : {}),
+    };
+  }
 
   function changeSize(raw: string) {
     setPartySize(raw);
@@ -136,19 +190,37 @@ export function RsvpForm({
     >
       <h2 className="text-lg font-semibold">Your response</h2>
 
-      <fieldset className="mt-6">
+      {/*
+        A `fieldset` is for a group of controls that needs one name; its
+        `legend` is that name. The three single-field questions below used to be
+        fieldsets too, which gave a screen reader an unnamed group around each
+        one — "group, group, group" — so they are plain blocks now and only the
+        two genuine groups, the answer and the names, are fieldsets.
+      */}
+      <fieldset className="mt-6" {...fieldAria("status", "status-help")}>
         <legend className="font-medium">Are you coming?</legend>
+        <span id="status-help" className="sr-only">
+          Choose one. Your whole household answers once.
+        </span>
         <div className="mt-2 grid gap-2">
           {CHOICES.map((choice) => (
             <label
               key={choice.value}
               /*
-               * `choice` is the class the 44px floor in `./styles` keys off.
-               * The whole row is the tap target, not the dial inside it.
+               * `choice` is the class the 44px floor and the focus ring in
+               * `./styles` key off. The whole row is the tap target and the
+               * whole row lights up, not the dial inside it.
                */
               className={`choice flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 font-medium transition-colors ${
                 status === choice.value
-                  ? "border-primary bg-primary/10"
+                  ? /*
+                     * `accent-safe`, not `primary`: this border is how a guest
+                     * sees which answer is chosen, so it is a state indicator
+                     * and needs 3:1 against the card whatever colour the host
+                     * picked. The tint behind it is a fill and can stay the
+                     * host's own. See `lib/event-theme`.
+                     */
+                    "border-accent-safe bg-primary/10"
                   : "border-input bg-card hover:bg-accent"
               }`}
             >
@@ -167,11 +239,14 @@ export function RsvpForm({
       </fieldset>
 
       {askHouseholdName ? (
-        <fieldset className="mt-6">
+        <div className="mt-6">
           <label htmlFor="householdName" className="block font-medium">
             Your household
           </label>
-          <span className="mt-1 block text-sm text-muted-foreground">
+          <span
+            id="householdName-help"
+            className="mt-1 block text-sm text-muted-foreground"
+          >
             How should the host see you on the guest list?
           </span>
           <input
@@ -181,17 +256,27 @@ export function RsvpForm({
             maxLength={200}
             placeholder="The Okonkwo family"
             className={`mt-2 ${FIELD}`}
+            {...fieldAria("householdName", "householdName-help")}
           />
-        </fieldset>
+        </div>
       ) : null}
 
       {showParty ? (
         <>
-          <fieldset className="mt-6">
+          <div className="mt-6">
             <label htmlFor="partySize" className="block font-medium">
               How many people are coming, including yourself?
             </label>
-            <span className="mt-1 block text-sm text-muted-foreground">
+            {/*
+              Associated with the field rather than merely sitting above it.
+              "including yourself" is the sentence the whole party-size rule
+              rests on, and a guest who hears the label without it has not been
+              told the thing that matters.
+            */}
+            <span
+              id="partySize-help"
+              className="mt-1 block text-sm text-muted-foreground"
+            >
               Count every person from your household who will attend, including
               yourself. A household of four enters 4.
               {maxPartySize === null
@@ -205,6 +290,7 @@ export function RsvpForm({
                 value={partySize}
                 onChange={(e) => changeSize(e.target.value)}
                 className={`mt-2 ${FIELD}`}
+                {...fieldAria("partySize", "partySize-help")}
               >
                 <option value="">Not sure yet</option>
                 {sizeOptions.map((size) => (
@@ -223,13 +309,17 @@ export function RsvpForm({
                 value={partySize}
                 onChange={(e) => changeSize(e.target.value)}
                 className={`mt-2 ${FIELD}`}
+                {...fieldAria("partySize", "partySize-help")}
               />
             )}
-          </fieldset>
+          </div>
 
-          <fieldset className="mt-6">
+          <fieldset className="mt-6" {...fieldAria("attendees", "names-help")}>
             <legend className="font-medium">Who is coming?</legend>
-            <span className="mt-1 block text-sm text-muted-foreground">
+            <span
+              id="names-help"
+              className="mt-1 block text-sm text-muted-foreground"
+            >
               One name per person. Leave them all blank if you would rather not
               say — but if you list any, list as many as the number above.
             </span>
@@ -258,11 +348,14 @@ export function RsvpForm({
         </>
       ) : null}
 
-      <fieldset className="mt-6">
+      <div className="mt-6">
         <label htmlFor="message" className="block font-medium">
           A message for the host
         </label>
-        <span className="mt-1 block text-sm text-muted-foreground">
+        <span
+          id="message-help"
+          className="mt-1 block text-sm text-muted-foreground"
+        >
           Optional — allergies, timing, anything.
         </span>
         <textarea
@@ -270,10 +363,11 @@ export function RsvpForm({
           name="message"
           rows={3}
           maxLength={2000}
+          aria-describedby="message-help"
           defaultValue={currentResponse?.message ?? ""}
           className={`mt-2 min-h-24 ${FIELD}`}
         />
-      </fieldset>
+      </div>
 
       <Button type="submit" disabled={sending} className="mt-7 w-full text-base">
         {sending
@@ -282,6 +376,14 @@ export function RsvpForm({
             ? "Update our answer"
             : "Send our answer"}
       </Button>
+      {/*
+        The button's own words change to "Sending…", which a screen-reader user
+        focused on it will not hear: the accessible name changing under focus is
+        not an announcement. This is.
+      */}
+      <span role="status" aria-live="polite" className="sr-only">
+        {sending ? "Sending your household's answer." : ""}
+      </span>
     </form>
   );
 }

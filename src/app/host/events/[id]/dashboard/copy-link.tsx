@@ -15,7 +15,24 @@ import { Button } from "@/components/ui/button";
  * The path is relative; the origin is added in the browser, which is the only
  * place that knows what it is.
  */
-export function CopyLink({ path, label }: { path: string; label: string }) {
+export function CopyLink({
+  path,
+  label,
+  /**
+   * What the link is for — a household's name, usually.
+   *
+   * The guest list is one of these per household, so without it the page is a
+   * column of buttons all called "Copy link". A sighted host reads the row the
+   * button sits in; a screen-reader user pulling up the page's list of buttons
+   * gets twenty identical entries and no way to tell which one is the Patels'.
+   * SC 2.4.6, and the fix is to say so in the accessible name.
+   */
+  forWhom,
+}: {
+  path: string;
+  label: string;
+  forWhom?: string;
+}) {
   const [copied, setCopied] = useState(false);
 
   async function copy() {
@@ -36,7 +53,21 @@ export function CopyLink({ path, label }: { path: string; label: string }) {
       <code className="rounded-sm bg-muted px-2 py-1 font-mono text-xs break-all text-muted-foreground">
         {path}
       </code>
-      <Button type="button" variant="outline" size="sm" onClick={copy}>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={copy}
+        /*
+          The visible words have to be *inside* the accessible name, not
+          replaced by it (SC 2.5.3) — otherwise a host using voice control says
+          "click Copied" and nothing happens. So the state leads and the
+          household is appended, rather than the label being swapped out.
+        */
+        aria-label={
+          forWhom ? `${copied ? "Copied" : label} for ${forWhom}` : undefined
+        }
+      >
         {copied ? "Copied" : label}
       </Button>
       {/*
@@ -45,7 +76,9 @@ export function CopyLink({ path, label }: { path: string; label: string }) {
         button has no way to notice that.
       */}
       <span role="status" aria-live="polite" className="sr-only">
-        {copied ? "Link copied to the clipboard" : ""}
+        {copied
+          ? `Link${forWhom ? ` for ${forWhom}` : ""} copied to the clipboard`
+          : ""}
       </span>
     </span>
   );

@@ -57,6 +57,17 @@ jobs:
 
       - run: pnpm test
 
+      # The accessibility audit is part of `pnpm test` above and already fails
+      # this job from there. It is run again, alone, so that a failure says
+      # "accessibility" in the step name rather than being one red line in a
+      # five-hundred-test run, and so that the audit is visibly a gate rather
+      # than something a reader has to take on trust. KAN-22.
+      #
+      # `continue-on-error` is deliberately absent. An advisory audit nobody
+      # reads is worse than none, because it looks like coverage.
+      - name: Accessibility — WCAG 2.2 AA audit
+        run: pnpm test:a11y
+
       - run: pnpm build
 
       # Catches a schema change that was never generated into a migration: the
