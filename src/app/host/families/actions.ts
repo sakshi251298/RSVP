@@ -112,8 +112,14 @@ export async function createFamilyAction(data: FormData): Promise<void> {
   const parsed = name.safeParse(data.get("name"));
   if (!parsed.success) redirect(`${FAMILIES}?error=name`);
 
-  const family = await createFamily(user.id, parsed.data);
-  redirect(familyPath(family.id));
+  const created = await createFamily(user.id, parsed.data);
+  // Nothing the host typed is at fault, so the form is not blamed: the role
+  // does not permit running households. No role in this app refuses that
+  // today, so this branch is unreachable rather than neglected — it exists
+  // because the result type says it can, and the page has a notice for it.
+  if (!created.ok) redirect(`${FAMILIES}?error=forbidden`);
+
+  redirect(familyPath(created.value.id));
 }
 
 export async function renameFamilyAction(data: FormData): Promise<void> {

@@ -13,7 +13,14 @@ describe("GET /api/v1/me — the session mechanism later tickets scope ownership
     });
 
     expect(status).toBe(200);
-    expect(body).toEqual({ id: user.id, email: "owner@example.test" });
+    // `role` joined the body in KAN-18. Still an exact match rather than a
+    // `toMatchObject`: this endpoint reports the caller's own identity, and
+    // the test should fail if a field nobody decided to publish appears in it.
+    expect(body).toEqual({
+      id: user.id,
+      email: "owner@example.test",
+      role: "USER",
+    });
   });
 
   it("refuses a request with no Authorization header", async () => {

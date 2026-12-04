@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getCurrentUser } from "@/auth/current-user";
-import { json, error, unauthorized } from "@/lib/http";
+import { json, error, unauthorized, forbidden } from "@/lib/http";
 import { createFamily, listFamilies } from "@/services/families";
 
 export const dynamic = "force-dynamic";
@@ -38,5 +38,10 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  return json(await createFamily(user.id, parsed.data.name), 201);
+  const result = await createFamily(user.id, parsed.data.name);
+  // The only way this fails: the caller's role does not permit running
+  // households at all. The service decided; this translates.
+  if (!result.ok) return forbidden();
+
+  return json(result.value, 201);
 }

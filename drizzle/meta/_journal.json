@@ -57,6 +57,13 @@
       "when": 1796363346342,
       "tag": "0007_busy_celestials",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796412213878,
+      "tag": "0008_user_role",
+      "breakpoints": true
     }
   ]
 }

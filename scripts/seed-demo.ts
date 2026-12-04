@@ -92,7 +92,10 @@ const households: { name: string; members: [string, string | null, string][] }[]
 const invited: { name: string; viewToken: string; responseToken: string }[] = [];
 
 for (const spec of households) {
-  const family = await createFamily(host.id, spec.name);
+  const created = await createFamily(host.id, spec.name);
+  if (!created.ok) throw new Error(`createFamily refused for ${spec.name}`);
+  const family = created.value;
+
   for (const [name, email, relationship] of spec.members) {
     await addMember(family.id, host.id, { name, email, phone: null, relationship });
   }

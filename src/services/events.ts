@@ -4,6 +4,7 @@ import { getDb } from "@/db/client";
 import { events, EVENT_STATUSES } from "@/db/schema";
 import { deriveToken, hashToken } from "@/lib/tokens";
 import { requireVerified } from "@/services/email-verification";
+import { requirePermission } from "@/services/authorization";
 
 /**
  * The event record — deliberately thin.
@@ -144,7 +145,7 @@ export async function hostedEvent(
  */
 export type CreateEventResult =
   | { ok: true; value: EventView }
-  | { ok: false; reason: "EMAIL_UNVERIFIED" };
+  | { ok: false; reason: "EMAIL_UNVERIFIED" | "FORBIDDEN" };
 
 /**
  * Every event gets its general link at creation. Issuing it eagerly, rather
@@ -152,15 +153,32 @@ export type CreateEventResult =
  * about which link kind exists — and it means a host who only ever posts
  * publicly needs no invitation records at all.
  *
- * **An unverified account cannot get this far.** Creating an event is the first
- * step of reaching other people — the general link is issued here, and it is
- * shareable the moment it exists — so the gate is in front of the insert rather
- * than in front of the invite alone. See `services/email-verification`.
+ * **Two gates, in front of the insert, both independent of the input.**
+ *
+ *   - `event:host` — does this account's role permit hosting at all? Every
+ *     role in `USER_ROLES` currently holds it, so today this refuses nobody;
+ *     it is here because "may you run this kind of operation" is a question
+ *     with one answer in one place (`auth/permissions`), and the alternative
+ *     is a future restricted role that has to be remembered at each of the
+ *     sites that create an event.
+ *   - `requireVerified` — has the address been proved? Creating an event is
+ *     the first step of reaching other people, since the general link is
+ *     issued here and is shareable the moment it exists, so the gate sits in
+ *     front of the insert rather than in front of the invite alone.
+ *
+ * Neither substitutes for the other and both are reported separately, so a
+ * caller can say which thing is wrong. Note that neither is about *ownership*:
+ * `host_id` is what decides whose event this is, and that is settled by the
+ * insert below rather than by any check — a host can only ever create their
+ * own.
  */
 export async function createEvent(
   hostId: string,
   input: EventInput,
 ): Promise<CreateEventResult> {
+  const permitted = await requirePermission(hostId, "event:host");
+  if (!permitted.ok) return permitted;
+
   const verified = await requireVerified(hostId);
   if (!verified.ok) return verified;
 
