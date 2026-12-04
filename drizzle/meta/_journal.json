@@ -43,6 +43,13 @@
       "when": 1796074055192,
       "tag": "0005_medical_risque",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796362018390,
+      "tag": "0006_cynical_whiplash",
+      "breakpoints": true
     }
   ]
 }

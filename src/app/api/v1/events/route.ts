@@ -4,6 +4,7 @@ import { json, error, unauthorized } from "@/lib/http";
 import { createEvent, listEvents } from "@/services/events";
 import { EVENT_STATUSES } from "@/db/schema";
 import { isValidTimeZone } from "@/domain/timezone";
+import { parseThemeColor } from "@/lib/event-theme";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,20 @@ const eventInputSchema = z
     }),
     rsvpDeadline: isoDate.nullish(),
     maxPartySize: z.number().int().min(1).max(1000).nullish(),
+    /**
+     * The accent colour, normalised by the same function that reads it back —
+     * so what is stored is exactly what the invitation page paints with, and a
+     * colour nothing can render is refused here rather than stored and then
+     * silently ignored. See `lib/event-theme`.
+     */
+    themeColor: z
+      .string()
+      .trim()
+      .transform(parseThemeColor)
+      .refine((value) => value !== null, {
+        message: "A colour must be three or six hex digits, like #a21caf.",
+      })
+      .nullish(),
     status: z.enum(EVENT_STATUSES).optional(),
   })
   .refine(
