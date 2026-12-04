@@ -105,21 +105,44 @@ const TONES = {
 function Note({
   tone = "neutral",
   role,
+  id,
+  takeFocus = false,
   children,
 }: {
   tone?: keyof typeof TONES;
   role?: "alert" | "status";
+  id?: string;
+  /**
+   * Whether the browser should put the caret here on load. The two notes that
+   * report the outcome of a submission do.
+   *
+   * A `role="alert"` is reliably announced when it *appears* in a live
+   * document, and this one does not appear: the form posts, the handler
+   * redirects, and the refusal is simply present in the markup of the next
+   * page. Several screen readers say nothing at all in that case. Moving focus
+   * to it says it — and it also puts a keyboard user's next Tab in the right
+   * place rather than back at the top of a page they have already read.
+   *
+   * `autofocus` on an element with `tabindex="-1"` is HTML, not script, which
+   * matters on the one page in this app that has to work with scripting off.
+   */
+  takeFocus?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <p
+      id={id}
       role={role}
+      {...(takeFocus ? { tabIndex: -1, autoFocus: true } : {})}
       className={`rounded-lg border p-4 text-sm sm:text-base ${TONES[tone]}`}
     >
       {children}
     </p>
   );
 }
+
+/** The id the form's faulty field points its `aria-describedby` at. */
+const REFUSAL_ID = "rsvp-refusal";
 
 const ANSWER_TONE = {
   YES: "success",
@@ -198,6 +221,38 @@ export default async function InvitePage({
 
   return (
     <Shell accent={eventAccent(presentation)}>
+      {/*
+        The outcome of a submission comes first, above the event card.
+        It used to sit below it, which on a phone meant a guest whose answer
+        had just been refused landed on the page, read the invitation again,
+        and found out at the bottom — and a screen-reader user heard the whole
+        event before the sentence about what went wrong. Both of these take
+        focus, so after a round trip the caret is on the one new thing.
+      */}
+      {refusal ? (
+        <Note tone="bad" role="alert" id={REFUSAL_ID} takeFocus>
+          {refusal}
+        </Note>
+      ) : null}
+
+      {saved ? (
+        <Note tone="good" role="status" takeFocus>
+          Thank you — your household&apos;s answer is saved.{" "}
+          {keepThisLink ? (
+            <>
+              Keep this page&apos;s link to change it before the deadline. It is
+              the only way back to this answer — opening the event link again
+              would start a second household.
+            </>
+          ) : (
+            <>
+              You can come back to this link and change it any time before the
+              deadline.
+            </>
+          )}
+        </Note>
+      ) : null}
+
       <article className="overflow-hidden rounded-lg border border-border bg-card text-card-foreground shadow-sm">
         {presentation.flyerUrl ? (
           /*
@@ -211,7 +266,21 @@ export default async function InvitePage({
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={presentation.flyerUrl}
-            alt={event.title}
+            /*
+             * What it is, not what it is called. The file name is never used —
+             * a guest hearing "diwali-final-v3.jpg" has learned nothing — and
+             * neither is the bare title, which the `h1` two lines below already
+             * says and which would be read out twice in a row.
+             *
+             * This is the honest limit of what can be said: nobody has
+             * described this image. The host uploaded artwork and there is no
+             * field in which to tell us what is in it. Naming it as the host's
+             * flyer at least tells a guest that an image exists, that it
+             * belongs to this event, and that they are not missing a control.
+             * A real description needs an alt-text field beside the upload,
+             * which is a ticket, not a line of code.
+             */
+            alt={`Flyer for ${event.title}, supplied by the host`}
             className="aspect-video w-full bg-muted object-cover"
           />
         ) : (
@@ -281,30 +350,6 @@ export default async function InvitePage({
         </div>
       </article>
 
-      {refusal ? (
-        <Note tone="bad" role="alert">
-          {refusal}
-        </Note>
-      ) : null}
-
-      {saved ? (
-        <Note tone="good" role="status">
-          Thank you — your household&apos;s answer is saved.{" "}
-          {keepThisLink ? (
-            <>
-              Keep this page&apos;s link to change it before the deadline. It is
-              the only way back to this answer — opening the event link again
-              would start a second household.
-            </>
-          ) : (
-            <>
-              You can come back to this link and change it any time before the
-              deadline.
-            </>
-          )}
-        </Note>
-      ) : null}
-
       {cancelled ? (
         <Note tone="bad">
           This event has been cancelled, so it isn&apos;t taking responses. If
@@ -364,6 +409,13 @@ export default async function InvitePage({
           householdMembers={invitation.householdMembers}
           maxPartySize={event.maxPartySize}
           askHouseholdName={invitation.tokenKind === "GENERAL_LINK"}
+          /*
+           * The code, not the sentence: the form marks the field it names as
+           * invalid and points its `aria-describedby` at the note above, which
+           * is where the words are. One set of words per outcome, as ever.
+           */
+          errorCode={oneOf(search, "error")}
+          errorMessageId={REFUSAL_ID}
           currentResponse={invitation.currentResponse}
         />
       ) : null}

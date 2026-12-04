@@ -42,14 +42,22 @@ async function render(token: string): Promise<string> {
 }
 
 describe("the flyer", () => {
-  it("is shown when the event has one, with the title as its alt text", async () => {
+  it("is shown when the event has one, described rather than named", async () => {
     const { responseToken } = await invited({
       flyerUrl: "https://cdn.example.test/diwali.jpg",
     });
     const html = await render(responseToken);
 
     expect(html).toContain("https://cdn.example.test/diwali.jpg");
-    expect(html).toContain('alt="Diwali at the Patels"');
+    /*
+      The alt text used to be the bare event title, which the `h1` two lines
+      below already says — a screen reader read the title twice in a row and
+      the guest learned nothing about the image itself. It now says what the
+      thing is. KAN-22.
+    */
+    expect(html).toContain(
+      'alt="Flyer for Diwali at the Patels, supplied by the host"',
+    );
   });
 
   it("leaves no empty frame behind when the event has none", async () => {
@@ -84,7 +92,16 @@ describe("the host's accent colour", () => {
   it("drives the accent tokens once the field carries a colour", () => {
     expect(eventAccent({ themeColor: "#1d4ed8" })).toMatchObject({
       "--primary": "#1d4ed8",
-      "--ring": "#1d4ed8",
+      /*
+        The ring is a reference, not the colour: it has to follow the colour
+        scheme and a `style` attribute cannot hold a media query. KAN-22 split
+        the accent in two — the host's colour for fills, a contrast-clamped
+        version of it for boundaries like this one, because a pale accent as a
+        focus ring is invisible rather than merely ugly. The arithmetic is in
+        `theme-contrast`.
+      */
+      "--ring": "var(--accent-safe)",
+      "--accent-safe-light": "#1d4ed8",
     });
   });
 
@@ -109,9 +126,15 @@ describe("the host's accent colour", () => {
     try {
       const html = await render(responseToken);
       expect(html).toContain("--primary:#1d4ed8");
-      expect(html).toContain("--ring:#1d4ed8");
       // The derived foreground, not a supplied one: white reads on that blue.
       expect(html).toContain("--primary-foreground:#ffffff");
+      /*
+        And the boundary accent, which this blue is already dark enough to be
+        unchanged by, plus the ring pointing at the scheme switch in
+        `globals.css`. KAN-22.
+      */
+      expect(html).toContain("--accent-safe-light:#1d4ed8");
+      expect(html).toContain("--ring:var(--accent-safe)");
     } finally {
       spy.mockRestore();
     }

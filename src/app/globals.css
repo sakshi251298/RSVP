@@ -54,7 +54,7 @@
   --popover-foreground: var(--foreground);
 
   /* The brand accent. A per-event `theme_color` overrides exactly this pair
-     (plus --ring) on a subtree; everything else stays put. */
+     (plus --ring and --accent-safe) on a subtree; everything else stays put. */
   --primary: oklch(0.52 0.168 300);
   --primary-foreground: oklch(0.985 0 0);
 
@@ -79,8 +79,23 @@
   --warning: oklch(0.72 0.14 75);
   --warning-foreground: oklch(0.21 0 0);
 
+  /*
+   * `--border` and `--input` were the same value, and that was the bug.
+   *
+   * A card edge or a divider is decoration: nothing is lost if it is faint,
+   * and SC 1.4.11 does not ask for contrast on it. The outline of a text field
+   * is not decoration — it is the only thing saying "there is a field here",
+   * which makes it "visual information required to identify a user interface
+   * component" and puts it at 3:1 against the surface behind it. At the shared
+   * value it was 1.39:1, so on the invitation page a guest with low vision had
+   * no way to see where to type. KAN-22.
+   *
+   * `--input` is therefore darker than `--border` now, deliberately, and by
+   * enough to clear the bar with a little headroom (3.2:1) rather than sitting
+   * on it. Fields look heavier than they did. That is the point.
+   */
   --border: oklch(0.89 0.007 85);
-  --input: oklch(0.89 0.007 85);
+  --input: oklch(0.63 0.007 85);
   --ring: var(--primary);
 
   /* ---- Radius ---------------------------------------------------------- */
@@ -123,8 +138,9 @@
     --warning: oklch(0.78 0.14 75);
     --warning-foreground: oklch(0.17 0.005 285);
 
+    /* Same split as in light mode, same reason. See the note there. */
     --border: oklch(0.32 0.008 285);
-    --input: oklch(0.34 0.008 285);
+    --input: oklch(0.53 0.008 285);
     --ring: var(--primary);
   }
 }
@@ -154,6 +170,9 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  /* The contrast-clamped accent. Generates `border-accent-safe`,
+     `bg-accent-safe`, `ring-accent-safe`. See the base rule below. */
+  --color-accent-safe: var(--accent-safe);
 
   /* ---- Radius utilities ------------------------------------------------ */
   --radius-sm: calc(var(--radius) - 4px);
@@ -229,6 +248,44 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+  }
+
+  /*
+   * `--accent-safe`: the accent as a BOUNDARY rather than a fill.
+   *
+   * A host's event colour overrides `--primary` for a subtree
+   * (`lib/event-theme`). `--primary` is a fill, and the text on it is derived,
+   * so it is safe whatever the host picks. But the same token was also being
+   * used for things that are only ever seen *against* the page — the focus
+   * ring, the border and dial of a chosen answer — and there a pale colour is
+   * not ugly, it is invisible. A focus ring at 1.1:1 fails SC 1.4.11 and
+   * SC 2.4.7, and on the invitation page it means a keyboard user with no way
+   * to tell where they are. KAN-22.
+   *
+   * So `useEventTheme` also emits the same colour clamped to at least 3:1
+   * against the card, once per colour scheme, and this is where the scheme
+   * picks one. It is declared on every element rather than on `:root` because
+   * the two inputs arrive in a `style` attribute partway down the tree: a
+   * declaration at the root would resolve them there, where they do not exist,
+   * and the computed value would inherit down already wrong.
+   *
+   * With no event theme the fallback is `--primary`, the palette's own accent,
+   * which clears both targets in both schemes — so every utility below can use
+   * `accent-safe` unconditionally and nothing has to know whether an event has
+   * a colour.
+   */
+  *,
+  *::before,
+  *::after {
+    --accent-safe: var(--accent-safe-light, var(--primary));
+  }
+
+  @media (prefers-color-scheme: dark) {
+    *,
+    *::before,
+    *::after {
+      --accent-safe: var(--accent-safe-dark, var(--primary));
+    }
   }
 
   html {
