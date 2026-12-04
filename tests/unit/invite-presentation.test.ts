@@ -1,8 +1,7 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import InvitePage from "@/app/invite/[token]/page";
 import { eventAccent } from "@/app/invite/[token]/accent";
-import * as presentation from "@/app/invite/[token]/presentation";
 import {
   createUser,
   createFamily,
@@ -13,12 +12,13 @@ import {
 /**
  * The invitation's presentation: the flyer, and the host's accent colour.
  *
- * The accent is the awkward one. `events` has no `theme_color` column yet —
- * KAN-23 adds it along with the host-facing field — so the value this page
- * reads is absent today and will be a string tomorrow, and the page has to be
- * right both ways. These tests pin the "absent" half, which is the half that
- * is live, and `accent.ts` carries the other half so it is exercised now
- * rather than discovered later.
+ * Both used to arrive through `invitationPresentation`, a module inside
+ * `src/app/invite` that made its own token-hash lookup because
+ * `PublicEventView` carried neither field and `services/` belonged to another
+ * ticket. KAN-23 added the colour column, KAN-37 widened the view and deleted
+ * the module, and these tests lost their last reason to mock: both fields now
+ * come off a real event row, so the colour test that used to supply a
+ * presentation by hand sets a column instead.
  */
 
 async function invited(overrides: Parameters<typeof createEvent>[1] = {}) {
@@ -84,8 +84,7 @@ describe("the host's accent colour", () => {
     expect(html).not.toContain("undefined");
   });
 
-  it("reads nothing from an event row that has no theme colour field", () => {
-    expect(eventAccent({})).toEqual({});
+  it("reads nothing from an event that set no colour", () => {
     expect(eventAccent({ themeColor: null })).toEqual({});
   });
 
@@ -110,33 +109,42 @@ describe("the host's accent colour", () => {
   });
 
   /**
-   * The wiring, which cannot be tested through a row: `events` has no
-   * `theme_color` column to put a colour in. So the one thing that will change
-   * when KAN-23 lands — a presentation that carries a colour — is supplied
-   * here, and what the page does with it is the assertion. If this breaks, the
-   * accent has been unplugged from the page and no amount of column-adding
-   * will reconnect it.
+   * The wiring, end to end, which until KAN-23 could not be tested through a
+   * row at all: `events` had no `theme_color` column to put a colour in, so
+   * the one thing that would change when it landed had to be supplied by a
+   * spy. It has landed, and the spy is gone. If this breaks, the accent has
+   * been unplugged from the page.
    */
   it("scopes the colour to the page as accent-token overrides", async () => {
-    const { responseToken } = await invited();
-    const spy = vi
-      .spyOn(presentation, "invitationPresentation")
-      .mockResolvedValue({ flyerUrl: null, themeColor: "#1d4ed8" });
+    const { responseToken } = await invited({ themeColor: "#1d4ed8" });
+    const html = await render(responseToken);
 
-    try {
-      const html = await render(responseToken);
-      expect(html).toContain("--primary:#1d4ed8");
-      // The derived foreground, not a supplied one: white reads on that blue.
-      expect(html).toContain("--primary-foreground:#ffffff");
-      /*
-        And the boundary accent, which this blue is already dark enough to be
-        unchanged by, plus the ring pointing at the scheme switch in
-        `globals.css`. KAN-22.
-      */
-      expect(html).toContain("--accent-safe-light:#1d4ed8");
-      expect(html).toContain("--ring:var(--accent-safe)");
-    } finally {
-      spy.mockRestore();
-    }
+    expect(html).toContain("--primary:#1d4ed8");
+    // The derived foreground, not a supplied one: white reads on that blue.
+    expect(html).toContain("--primary-foreground:#ffffff");
+    /*
+      And the boundary accent, which this blue is already dark enough to be
+      unchanged by, plus the ring pointing at the scheme switch in
+      `globals.css`. KAN-22.
+    */
+    expect(html).toContain("--accent-safe-light:#1d4ed8");
+    expect(html).toContain("--ring:var(--accent-safe)");
+  });
+
+  /**
+   * And the host cannot wreck their own invitation with it. The column holds
+   * whatever the write path stored; the page refuses anything that is not
+   * plain hex rather than escaping it, because a CSS custom property is a hole
+   * in React's attribute escaping.
+   */
+  it("paints nothing from a colour the host could not have produced", async () => {
+    const { responseToken } = await invited({
+      themeColor: "red; background:url(x)",
+    });
+    const html = await render(responseToken);
+
+    expect(html).toContain("Diwali at the Patels");
+    expect(html).not.toContain("--primary:");
+    expect(html).not.toContain("url(x)");
   });
 });
