@@ -14,10 +14,12 @@ reader or cannot use a mouse. The dashboard has one user who chose the product.
 
 | Check | Where | Gate |
 |---|---|---|
-| axe-core, WCAG 2.0/2.1/2.2 A+AA rule sets, over 16 rendered page states | `tests/unit/a11y-audit.test.ts` | `pnpm test` **and** a named CI step, `pnpm test:a11y` |
+| axe-core, WCAG 2.0/2.1/2.2 A+AA rule sets, over 17 rendered page states — both links and the general link, with and without a flyer, bounded and unbounded party size, a refusal, a confirmation, cancelled, past deadline, not found; the dashboard populated, unanswered, uninvited, filtered to nothing, not-yours, loading and errored | `tests/unit/a11y-audit.test.ts` | `pnpm test` **and** a named CI step, `pnpm test:a11y` |
 | Heading outline, landmarks, one `main`, no content outside a landmark | same, as named rules — axe files these under "best practice", so running only the WCAG tags would have left the ticket's own heading criterion unchecked | same |
-| Contrast of a host-chosen accent, against hostile colours and then against the whole sRGB cube | `tests/unit/theme-contrast.test.ts` | same |
-| The palette's own `--card` and `--primary` values, read back out of `globals.css`, still match the constants the contrast guarantee is computed from | same | same |
+| The specific fixes below, one assertion each — the help text attached to the right field, the refusal naming the right field, the flyer's description, the two real fieldsets, each copy button's own name | same | same |
+| Contrast of a host-chosen accent, against hostile colours and then against the whole sRGB cube, on both surfaces in both colour schemes | `tests/unit/theme-contrast.test.ts` | same |
+| Every text-on-surface pair in the palette, in both schemes — including the four RSVP badges, which nothing else checks — and the outline of a text field | same | same |
+| The palette values the guarantee is computed from, read back out of `globals.css`, still matching the constants in `lib/event-theme` | same | same |
 | The audit catching planted faults — a missing label, a missing `alt`, a nameless link, a skipped heading level, loose content, a bogus role | `tests/unit/a11y-audit.test.ts`, last block | same |
 
 CI runs it twice on purpose: once inside the suite, once as its own step so a
@@ -93,12 +95,14 @@ implementer:
       page is fixed-width and the measure is `max-w-xl`, but "should reflow"
       is not "does reflow".
 
-## The accent-colour guarantee, and the two things wrong with it
+## The accent-colour guarantee, and the three things wrong with it
 
 `lib/event-theme` promised that a host cannot make their own invitation
-unreadable — the worst they can do is an ugly button. KAN-23 is adding the
-host-facing colour field, so the promise is about to be load-bearing. Tested
-against colours picked to break it, it was wrong twice.
+unreadable — the worst they can do is an ugly button. KAN-23 has since landed
+the host-facing colour field, so the promise is load-bearing now rather than
+hypothetical. Tested against colours picked to break it, it was wrong twice —
+and the fix for the second was then wrong once more, in a way only the test
+caught.
 
 1. **Text on the accent was under AA for a band of mid-tones.** The derivation
    picked whichever of white or `#111111` contrasted better, on the argument
@@ -120,13 +124,22 @@ against colours picked to break it, it was wrong twice.
 
    Fixed by splitting the accent in two. `--primary` is still the host's colour
    exactly as typed, because it is a **fill** and the text on it is derived.
-   `--accent-safe` is the same colour pushed to at least 3:1 against the card
-   and is what every **boundary** uses. It keeps the hue — a host's pale yellow
-   comes back as a darker yellow, still their colour and still their mistake to
-   look at, but visible. It is emitted once per colour scheme, because the card
-   is near-white in one and near-black in the other, and resolved in
-   `globals.css`; with no event theme it falls back to the palette's own
-   accent, which already clears both targets.
+   `--accent-safe` is the same colour pushed to at least 3:1 against the
+   surface behind it, and is what every **boundary** uses. It keeps the hue — a
+   host's pale yellow comes back as a darker yellow, still their colour and
+   still their mistake to look at, but visible. It is emitted once per colour
+   scheme, because the surfaces are near-white in one and near-black in the
+   other, and resolved in `globals.css`; with no event theme it falls back to
+   the palette's own accent, which already clears both targets.
+
+   The surface to clamp against is not the same one in both schemes, which was
+   the third thing wrong and was caught by the test rather than by thinking. In
+   light mode the clamp darkens, so the hardest surface is the *darkest* light
+   one — `--background`, not the white card; clamping against the card gave
+   3.36:1 on the card and 2.94:1 on the page three pixels away. In dark mode
+   the clamp lightens, so it is the *lightest* dark one, `--card`. Both
+   surfaces are now asserted in both schemes rather than only the one the
+   clamp targeted, so the reasoning is checked and not trusted.
 
 Hostile-colour result, after the fix: pure white, ivory, pale yellow, mid grey,
 the 4.5:1 grey, pure black, near-black, saturated yellow, green, blue and
@@ -146,14 +159,19 @@ Audited by reading, not changed, because KAN-16 and KAN-23 were in these files:
   to copy.
 - `src/app/host/families/**` — not inspected in detail. The member-row editors
   are the likeliest place for an unlabelled input.
-- `src/app/host/events/**` other than the dashboard — KAN-23's. The new colour
-  field is the one to look at: it should offer a native `<input type="color">`
-  or a hex text field with a real label, and it must **not** try to warn the
-  host about contrast, because `useEventTheme` now guarantees the outcome
-  whatever they pick.
-- `src/components/ui/badge.tsx` — the four variants put `--success`,
-  `--warning` and `--destructive` behind text at low alpha with
-  `text-foreground` over them. That combination is not covered by any check
-  added here (axe has no stylesheet; the contrast test covers the accent, not
-  the traffic light) and it is used on both pages in scope. It looked plausible
-  by eye and was not measured. Worth a ticket.
+- `src/app/host/events/**` other than the dashboard — KAN-23's, and merged in
+  after this work. Its accent-colour field is a labelled hex text box with a
+  hint, which is the right shape, and it correctly does not try to warn the
+  host about contrast — `useEventTheme` guarantees the outcome whatever they
+  type, which is the whole reason the guarantee had to be real rather than
+  claimed. The event form itself was not audited; it is the obvious next page
+  for this treatment now that a host can reach it.
+- `src/components/ui/badge.tsx` — the RSVP traffic light. Measured rather than
+  guessed at: all four variants clear 4.5:1 in both schemes, and they are now
+  in the contrast test so they stay that way. Nothing to fix.
+- `src/components/ui/input.tsx` and `ui/select.tsx` — **were** changed, by two
+  characters each: their focus ring was `ring-ring/40`, the accent diluted to
+  roughly a third of its contrast, which put the one thing telling a keyboard
+  user where they are under 3:1. These are shared components rather than
+  dashboard-local, but the dashboard's own search box is one of them and a ring
+  visible on one control and not its neighbour is worse than either.

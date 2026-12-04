@@ -105,27 +105,45 @@ describe("text on a host's accent", () => {
  * 1.08:1 against the card and pure white gave 1.00:1. Invisible.
  */
 describe("the accent as a boundary — focus rings, borders, the chosen dial", () => {
+  /**
+   * The clamp targets one surface per scheme — the darkest light one and the
+   * lightest dark one — on the argument that the other is then easier. These
+   * are that other one, so the argument is checked rather than trusted: a
+   * boundary appears on both, and the palette block below asserts that both
+   * of these four values still match `globals.css`.
+   */
+  const ALSO = {
+    light: "#ffffff", // --card, light
+    dark: "#0f0f12", //  --background, dark
+  };
+
   it.each(HOSTILE)(
-    "clears 3:1 against the light card for $hex ($why)",
+    "clears 3:1 on both light surfaces for $hex ($why)",
     ({ hex }) => {
       const safe = useEventTheme(hex)["--accent-safe-light"];
       expect(contrastRatio(safe, LIGHT_SURFACE)).toBeGreaterThanOrEqual(
         AA_NON_TEXT_CONTRAST,
       );
-    },
-  );
-
-  it.each(HOSTILE)(
-    "clears 3:1 against the dark card for $hex ($why)",
-    ({ hex }) => {
-      const safe = useEventTheme(hex)["--accent-safe-dark"];
-      expect(contrastRatio(safe, DARK_SURFACE)).toBeGreaterThanOrEqual(
+      expect(contrastRatio(safe, ALSO.light)).toBeGreaterThanOrEqual(
         AA_NON_TEXT_CONTRAST,
       );
     },
   );
 
-  it("clears 3:1 in both schemes for every colour in sRGB", () => {
+  it.each(HOSTILE)(
+    "clears 3:1 on both dark surfaces for $hex ($why)",
+    ({ hex }) => {
+      const safe = useEventTheme(hex)["--accent-safe-dark"];
+      expect(contrastRatio(safe, DARK_SURFACE)).toBeGreaterThanOrEqual(
+        AA_NON_TEXT_CONTRAST,
+      );
+      expect(contrastRatio(safe, ALSO.dark)).toBeGreaterThanOrEqual(
+        AA_NON_TEXT_CONTRAST,
+      );
+    },
+  );
+
+  it("clears 3:1 on every surface in both schemes, for every colour in sRGB", () => {
     let worstLight = { hex: "", ratio: Infinity };
     let worstDark = { hex: "", ratio: Infinity };
 
@@ -134,8 +152,14 @@ describe("the accent as a boundary — focus rings, borders, the chosen dial", (
         for (let b = 0; b < 256; b += 16) {
           const hex = `#${[r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("")}`;
           const theme = useEventTheme(hex);
-          const light = contrastRatio(theme["--accent-safe-light"], LIGHT_SURFACE);
-          const dark = contrastRatio(theme["--accent-safe-dark"], DARK_SURFACE);
+          const light = Math.min(
+            contrastRatio(theme["--accent-safe-light"], LIGHT_SURFACE),
+            contrastRatio(theme["--accent-safe-light"], ALSO.light),
+          );
+          const dark = Math.min(
+            contrastRatio(theme["--accent-safe-dark"], DARK_SURFACE),
+            contrastRatio(theme["--accent-safe-dark"], ALSO.dark),
+          );
           if (light < worstLight.ratio) worstLight = { hex, ratio: light };
           if (dark < worstDark.ratio) worstDark = { hex, ratio: dark };
         }
@@ -202,28 +226,37 @@ describe("the surface constants still match the palette", () => {
     "utf8",
   );
 
-  /** The nth `--card:` declaration in the file: light first, then dark. */
-  function card(occurrence: number): string {
-    const matches = [
-      ...css.matchAll(
-        /--card:\s*oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)/g,
-      ),
-    ];
-    const found = matches[occurrence];
-    expect(found, `globals.css has no ${occurrence + 1}th --card: oklch(...)`).toBeTruthy();
-    return oklchToHex(
-      Number(found[1]),
-      Number(found[2]),
-      Number(found[3]),
-    );
-  }
-
-  it("LIGHT_SURFACE is --card from the light :root block", () => {
-    expect(card(0)).toBe(LIGHT_SURFACE);
+  /**
+   * The clamp darkens in light mode and lightens in dark mode, so the surface
+   * worth clamping against is the darkest light one and the lightest dark one
+   * — `--background` and `--card` respectively, not `--card` twice.
+   */
+  it("LIGHT_SURFACE is --background from the light :root block", () => {
+    expect(token("background", 0)).toBe(LIGHT_SURFACE);
   });
 
   it("DARK_SURFACE is --card from the dark :root block", () => {
-    expect(card(1)).toBe(DARK_SURFACE);
+    expect(token("card", 1)).toBe(DARK_SURFACE);
+  });
+
+  /**
+   * And the other two surfaces, which the boundary tests above also check
+   * against by literal. If the palette moves and these stop matching, those
+   * checks are measuring a colour the app no longer draws on.
+   */
+  it("the light card and the dark page are still what the boundary tests assume", () => {
+    expect(token("card", 0)).toBe("#ffffff");
+    expect(token("background", 1)).toBe("#0f0f12");
+  });
+
+  /** The ordering the clamp's choice of surface rests on. */
+  it("the light card is the easier light surface, the dark page the easier dark one", () => {
+    expect(relativeLuminance(token("card", 0))).toBeGreaterThanOrEqual(
+      relativeLuminance(token("background", 0)),
+    );
+    expect(relativeLuminance(token("card", 1))).toBeGreaterThanOrEqual(
+      relativeLuminance(token("background", 1)),
+    );
   });
 
   /**

@@ -76,19 +76,30 @@ export const ON_LIGHT_ACCENT_MAX = "#000000";
  * The surfaces a host's accent is drawn *against*, as sRGB — the second
  * documented exception, and for the same reason as the first.
  *
- * These are `--card` from each of the two `:root` blocks in `globals.css`,
- * converted out of oklch. The card is the strictest of the surfaces the accent
- * touches on either page: in light mode it is lighter than `--background`, and
- * in dark mode it is lighter too, so a boundary that clears its target against
- * the card clears it against the page as well.
+ * A boundary on these pages sits on one of two surfaces: `--card` (the chosen
+ * answer's border, the field outlines) or `--background` (a focus ring, which
+ * carries `ring-offset-background`). One of each pair is the one worth
+ * clamping against, and **it is not the same one in both schemes** — which is
+ * the sort of thing that is obvious once stated and otherwise silently wrong:
+ *
+ *   In light mode the clamp darkens, so the hardest surface to be seen against
+ *   is the *darkest* light surface — `--background`, not the white card. A
+ *   colour dark enough for the background is comfortably dark enough for the
+ *   card. Clamping against the card instead passes at 3.36:1 there and fails
+ *   at 2.94:1 on the page three pixels away.
+ *
+ *   In dark mode the clamp lightens, so it is the *lightest* dark surface —
+ *   `--card`, which is lifted off `--background` — and a colour light enough
+ *   for the card clears the darker page behind it.
  *
  * They are literals rather than a runtime read of the stylesheet because this
  * runs in a server render with no CSSOM. `tests/unit/theme-contrast.test.ts`
- * parses `globals.css` and asserts these two still match it, so the palette
- * cannot move without the guarantee being re-checked.
+ * parses `globals.css`, asserts these two still match it, and checks the
+ * clamped result against *both* surfaces in each scheme rather than only the
+ * one it was clamped against — so the reasoning above is checked, not trusted.
  */
-export const LIGHT_SURFACE = "#ffffff"; // --card, light: oklch(1 0 0)
-export const DARK_SURFACE = "#1a1a1d"; //  --card, dark:  oklch(0.22 0.006 285)
+export const LIGHT_SURFACE = "#f5f4f2"; // --background, light: oklch(0.967 0.003 85)
+export const DARK_SURFACE = "#1a1a1d"; //  --card,       dark:  oklch(0.22 0.006 285)
 
 /** WCAG 2.2 AA, SC 1.4.3: body text on its background. */
 export const AA_TEXT_CONTRAST = 4.5;
@@ -135,23 +146,26 @@ export const AA_NON_TEXT_CONTRAST = 3;
  *   sRGB is 4.58:1, and the host's own colour still survives intact.
  *
  *   `--accent-safe` is the host's colour pushed to at least 3:1 against the
- *   card, and it is what every **boundary** uses: the focus ring, the border
- *   and the dial of the chosen answer — anything whose whole job is to be seen
- *   against the page rather than to carry text. That half did not hold. A pale
- *   yellow gave a focus ring at 1.1:1 against a white card and pure white gave
- *   1.0:1 — invisible, which on the one page a guest ever sees means a
- *   keyboard user with no way to tell where they are. SC 1.4.11 and SC 2.4.7
- *   both fail, and deriving a *foreground* cannot fix it, because the failing
- *   colour is not behind anything.
+ *   surface behind it, and it is what every **boundary** uses: the focus ring,
+ *   the border and the dial of the chosen answer — anything whose whole job is
+ *   to be seen against the page rather than to carry text. That half did not
+ *   hold at all. A pale yellow gave a focus ring at 1.1:1 against a white card
+ *   and pure white gave 1.0:1 — invisible, which on the one page a guest ever
+ *   sees means a keyboard user with no way to tell where they are. SC 1.4.11
+ *   and SC 2.4.7 both fail, and deriving a *foreground* cannot fix it, because
+ *   the failing colour is not behind anything.
  *
  * `--accent-safe` is emitted as two values, one per colour scheme, because the
- * card is near-white in one and near-black in the other and a single colour
- * cannot clear 3:1 against both without being forced into a narrow mid-tone
- * band that would mangle every legitimate choice. Which one applies is decided
- * in CSS — see the `--accent-safe` rule in `globals.css` — which is why
+ * surfaces are near-white in one and near-black in the other and a single
+ * colour cannot clear 3:1 against both without being forced into a narrow
+ * mid-tone band that would mangle every legitimate choice. Which one applies is
+ * decided in CSS — see the `--accent-safe` rule in `globals.css` — which is why
  * `--ring` here is a reference rather than a colour. With no event theme
  * applied, that same rule resolves `--accent-safe` to `--primary`, the
  * palette's own accent, which already clears its targets.
+ *
+ * Which surface each is clamped against is its own small trap; see
+ * `LIGHT_SURFACE`.
  */
 export function useEventTheme(
   themeColor: string | null | undefined,
