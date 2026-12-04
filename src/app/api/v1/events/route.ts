@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getCurrentUser } from "@/auth/current-user";
-import { json, error, unauthorized } from "@/lib/http";
+import { json, error, unauthorized, emailUnverified } from "@/lib/http";
 import { createEvent, listEvents } from "@/services/events";
 import { EVENT_STATUSES } from "@/db/schema";
 import { isValidTimeZone } from "@/domain/timezone";
@@ -72,5 +72,10 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  return json(await createEvent(user.id, parsed.data), 201);
+  const result = await createEvent(user.id, parsed.data);
+  // The only way this fails: the account has not proved its email address. The
+  // service decided; this translates.
+  if (!result.ok) return emailUnverified();
+
+  return json(result.value, 201);
 }

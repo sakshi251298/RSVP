@@ -28,13 +28,33 @@ export interface TestUser {
   token: string;
 }
 
+/**
+ * A factory user is a **verified** account unless the test says otherwise.
+ *
+ * That is the default because it is what every existing test means by "a
+ * signed-in host": somebody who has had the account long enough to be using
+ * it. The alternative default — unverified — would make the verification gate
+ * the subject of every test in the suite that happens to create an event, so a
+ * test about headcounts would fail with a 403 about email addresses.
+ *
+ * `verified: false` is the opposite claim, made explicitly, by the tests that
+ * are about the gate.
+ */
 export async function createUser(
-  overrides: { email?: string; displayName?: string } = {},
+  overrides: {
+    email?: string;
+    displayName?: string;
+    verified?: boolean;
+  } = {},
 ): Promise<TestUser> {
   const email = overrides.email ?? `user-${unique()}@example.test`;
   const [user] = await getDb()
     .insert(users)
-    .values({ email, displayName: overrides.displayName ?? "Test User" })
+    .values({
+      email,
+      displayName: overrides.displayName ?? "Test User",
+      emailVerifiedAt: overrides.verified === false ? null : new Date(),
+    })
     .returning();
 
   const token = await createSession(user.id);

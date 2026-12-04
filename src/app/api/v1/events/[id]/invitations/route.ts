@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { getCurrentUser } from "@/auth/current-user";
-import { badId, json, error, unauthorized, notFound } from "@/lib/http";
+import {
+  badId,
+  json,
+  error,
+  unauthorized,
+  notFound,
+  emailUnverified,
+} from "@/lib/http";
 import { inviteFamily, listInvitations } from "@/services/invitations";
 
 export const dynamic = "force-dynamic";
@@ -67,6 +74,7 @@ export async function POST(request: Request, ctx: Ctx): Promise<Response> {
     // A household the caller does not own is reported as a missing household,
     // not as forbidden: confirming the id exists would leak that it belongs to
     // somebody else.
+    if (result.reason === "EMAIL_UNVERIFIED") return emailUnverified();
     if (result.reason === "FAMILY_NOT_FOUND") return notFound("Family");
     if (result.reason === "EVENT_CANCELLED") {
       return error(
