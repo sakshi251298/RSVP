@@ -9,6 +9,7 @@ import {
   invitations,
   rsvpTokens,
   rsvps,
+  type UserRole,
 } from "@/db/schema";
 import { deriveToken, generateToken, hashToken } from "@/lib/tokens";
 
@@ -24,6 +25,7 @@ const unique = () => `${Date.now().toString(36)}${(counter += 1)}`;
 export interface TestUser {
   id: string;
   email: string;
+  role: UserRole;
   /** Plaintext bearer token — only ever exists in the test process. */
   token: string;
 }
@@ -39,12 +41,19 @@ export interface TestUser {
  *
  * `verified: false` is the opposite claim, made explicitly, by the tests that
  * are about the gate.
+ *
+ * It is also a **USER** unless the test says otherwise, for the same reason
+ * and a sharper one: the role every existing test means by "a signed-in host"
+ * is USER, and a factory that quietly handed out anything else would make the
+ * whole suite's ownership assertions prove less than they appear to. `role:
+ * "ADMIN"` is a claim a test makes out loud.
  */
 export async function createUser(
   overrides: {
     email?: string;
     displayName?: string;
     verified?: boolean;
+    role?: UserRole;
   } = {},
 ): Promise<TestUser> {
   const email = overrides.email ?? `user-${unique()}@example.test`;
@@ -53,12 +62,13 @@ export async function createUser(
     .values({
       email,
       displayName: overrides.displayName ?? "Test User",
+      role: overrides.role ?? "USER",
       emailVerifiedAt: overrides.verified === false ? null : new Date(),
     })
     .returning();
 
   const token = await createSession(user.id);
-  return { id: user.id, email: user.email, token };
+  return { id: user.id, email: user.email, role: user.role, token };
 }
 
 export async function createSession(

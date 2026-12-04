@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { getCurrentUser } from "@/auth/current-user";
-import { json, error, unauthorized, emailUnverified } from "@/lib/http";
+import {
+  json,
+  error,
+  unauthorized,
+  forbidden,
+  emailUnverified,
+} from "@/lib/http";
 import { createEvent, listEvents } from "@/services/events";
 import { EVENT_STATUSES } from "@/db/schema";
 import { isValidTimeZone } from "@/domain/timezone";
@@ -88,9 +94,12 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const result = await createEvent(user.id, parsed.data);
-  // The only way this fails: the account has not proved its email address. The
-  // service decided; this translates.
-  if (!result.ok) return emailUnverified();
+  // Two independent gates can refuse, and they mean different things to the
+  // caller: one is fixable by confirming an address, the other is not fixable
+  // by the caller at all. The service decided; this translates.
+  if (!result.ok) {
+    return result.reason === "EMAIL_UNVERIFIED" ? emailUnverified() : forbidden();
+  }
 
   return json(result.value, 201);
 }

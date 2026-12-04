@@ -57,6 +57,12 @@ export default async function FamiliesPage({
           That household no longer exists, or it is not one of yours.
         </Problem>
       ) : null}
+      {error === "forbidden" ? (
+        <Problem>
+          Your account is not permitted to keep households. Nothing you typed
+          was wrong.
+        </Problem>
+      ) : null}
       {one("deleted") ? (
         <Notice>The household and its member list have been deleted.</Notice>
       ) : null}

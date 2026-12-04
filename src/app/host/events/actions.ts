@@ -182,11 +182,21 @@ export async function createEventAction(data: FormData): Promise<void> {
 
   const created = await createEvent(user.id, { ...fields.value, status: "DRAFT" });
   if (!created.ok) {
-    // An unverified account cannot create an event: the general link is issued
-    // at creation and is shareable the moment it exists, so the gate sits in
-    // front of the insert. Say which thing is wrong rather than failing the
-    // form, because nothing the host typed is at fault.
-    redirect(`${newPath}?error=unverified`);
+    // Either gate can refuse, and they are different problems, so they are not
+    // collapsed into one message. Nothing the host typed is at fault in either
+    // case, so the form is not blamed.
+    //
+    //   unverified — the address has not been proved. The general link is
+    //     issued at creation and is shareable the moment it exists, so the
+    //     gate sits in front of the insert. Fixable by the host, and the
+    //     notice says how.
+    //   forbidden — the role does not permit hosting. No role in this app
+    //     refuses that today, so this is unreachable rather than neglected.
+    redirect(
+      `${newPath}?error=${
+        created.reason === "EMAIL_UNVERIFIED" ? "unverified" : "forbidden"
+      }`,
+    );
   }
 
   redirect(`${editPath(created.value.id)}?saved=1`);

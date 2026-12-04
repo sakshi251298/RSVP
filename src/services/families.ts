@@ -8,6 +8,7 @@ import {
   rsvpAttendees,
   rsvps,
 } from "@/db/schema";
+import { requirePermission } from "@/services/authorization";
 
 /**
  * Household management. Every function here takes the calling user's id and
@@ -94,15 +95,47 @@ async function membersOf(familyId: string): Promise<MemberRow[]> {
     .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id));
 }
 
+/**
+ * A creation attempt, which can fail for a reason that has nothing to do with
+ * the name that was typed.
+ *
+ * The refusal is in the return type for the reason KAN-16 gave for
+ * `CreateEventResult`: a plain `FamilyView` would leave each caller to run the
+ * role check itself, and the second caller is the one that forgets. This does
+ * not typecheck unless the refusal is handled.
+ */
+export type CreateFamilyResult =
+  | { ok: true; value: FamilyView }
+  | { ok: false; reason: "FORBIDDEN" };
+
+/**
+ * Start a household.
+ *
+ * The role gate (`family:manage`) sits here, at the point where household
+ * management *begins*, and deliberately not on the reads and writes of a
+ * household that already exists. Those are guarded by `ownedFamily` — by
+ * `owner_id`, which is a strictly stronger condition than any role: it admits
+ * exactly one account rather than a class of them. Adding a role check in
+ * front of an ownership check would be a second, weaker lock on a door that is
+ * already bolted, and it would invite the reading that the role is what grants
+ * the access.
+ *
+ * Every role currently holds `family:manage` — an administrator has relatives
+ * too. The check earns its place by making the capability a single fact in
+ * `auth/permissions` rather than an assumption spread across this module.
+ */
 export async function createFamily(
   ownerId: string,
   name: string,
-): Promise<FamilyView> {
+): Promise<CreateFamilyResult> {
+  const permitted = await requirePermission(ownerId, "family:manage");
+  if (!permitted.ok) return permitted;
+
   const [family] = await getDb()
     .insert(families)
     .values({ ownerId, name })
     .returning();
-  return toFamilyView(family, []);
+  return { ok: true, value: toFamilyView(family, []) };
 }
 
 /**

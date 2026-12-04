@@ -28,11 +28,21 @@ describe("the invitation page's headers", () => {
     ).toBe("no-referrer");
   });
 
+  it("covers the account directory too", () => {
+    // A list of everyone with an account, and their addresses. Not for a
+    // shared cache, a crawler, or a referrer.
+    const headers = headersFor("/admin/accounts");
+    expect(headers.get("referrer-policy")).toBe("no-referrer");
+    expect(headers.get("cache-control")).toContain("no-store");
+    expect(headers.get("x-robots-tag")).toContain("noindex");
+  });
+
   it("is actually wired to the pages that carry tokens", () => {
     // Headers nothing runs for are no headers at all: the matcher is the half
     // of this that is easiest to get silently wrong.
     expect(config.matcher).toContain("/invite/:path*");
     expect(config.matcher).toContain("/host/:path*");
+    expect(config.matcher).toContain("/admin/:path*");
   });
 
   it("tells crawlers and intermediaries to keep the page to themselves", () => {

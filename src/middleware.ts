@@ -17,8 +17,13 @@ import { NextResponse } from "next/server";
  *   - `Cache-Control: no-store` keeps a page addressed by a credential out of
  *     shared caches and off disk on a shared machine.
  *
- * Deliberately narrow: only the two page trees that carry credentials in their
- * URLs. The API already answers with its own headers and is not navigated to.
+ * Deliberately narrow: only the private page trees. The API already answers
+ * with its own headers and is not navigated to.
+ *
+ * `/admin` is in the matcher for the reason `/host` is, which is not the token
+ * reason: the account directory is a page listing named people and their email
+ * addresses, so it must not rest in a shared cache, stay on the disk of a
+ * shared machine, reach a crawler, or announce where it was opened from.
  */
 export function middleware(_request: Request): NextResponse {
   const response = NextResponse.next();
@@ -32,5 +37,5 @@ export function middleware(_request: Request): NextResponse {
 }
 
 export const config = {
-  matcher: ["/invite/:path*", "/host/:path*"],
+  matcher: ["/invite/:path*", "/host/:path*", "/admin/:path*"],
 };
