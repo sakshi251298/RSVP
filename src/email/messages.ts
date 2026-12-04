@@ -14,6 +14,40 @@ import type { EmailMessage } from "@/email/port";
  * Pure functions: a token in, a message out. No database, no clock, no sender.
  */
 
+/**
+ * The one message here that is not about an event.
+ *
+ * It carries the account's verification link and nothing else — no event, no
+ * household, no other person's name. There is nothing to personalise it with
+ * beyond the display name the person typed themselves, and nothing in it worth
+ * anything to anyone but the holder of the address it was sent to.
+ *
+ * The subject says plainly what the link is for, because this message arrives
+ * seconds after a signup and the person is going to their inbox to look for it.
+ */
+export function verificationEmail(
+  to: string,
+  verificationToken: string,
+  ctx: { recipientName: string | null },
+): EmailMessage {
+  const link = appLink(`/verify/${encodeURIComponent(verificationToken)}`);
+  return {
+    to,
+    subject: "Confirm your email address",
+    text: [
+      ctx.recipientName ? `Hi ${ctx.recipientName},` : "Hi,",
+      "",
+      `Confirm this address to start inviting households:`,
+      link,
+      "",
+      `The link works once and stops working after 24 hours. If it has expired,`,
+      `sign in and ask for another.`,
+      "",
+      `If you did not create an account, you can ignore this message.`,
+    ].join("\n"),
+  };
+}
+
 export interface InvitationEmailContext {
   eventTitle: string;
   hostName: string | null;

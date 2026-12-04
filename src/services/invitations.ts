@@ -4,6 +4,7 @@ import { getDb } from "@/db/client";
 import { families, familyMembers, invitations, rsvpTokens } from "@/db/schema";
 import { deriveToken, hashToken } from "@/lib/tokens";
 import { hostedEvent } from "@/services/events";
+import { requireVerified } from "@/services/email-verification";
 import { fanOutInvitation } from "@/services/invitation-fanout";
 import type { FanOutReport } from "@/services/invitation-fanout";
 
@@ -78,7 +79,8 @@ export type InviteResult =
   | { ok: true; created: boolean; value: InvitedView }
   | { ok: false; reason: "NOT_FOUND" }
   | { ok: false; reason: "FAMILY_NOT_FOUND" }
-  | { ok: false; reason: "EVENT_CANCELLED" };
+  | { ok: false; reason: "EVENT_CANCELLED" }
+  | { ok: false; reason: "EMAIL_UNVERIFIED" };
 
 export type Found<T> = { ok: true; value: T } | { ok: false; reason: "NOT_FOUND" };
 
@@ -156,6 +158,13 @@ async function toInvitationView(
  *
  * It is one `insert ... on conflict do update`, so two hosts (or two clicks)
  * racing cannot produce two invitations for one household. No read-then-write.
+ *
+ * **The verification gate is checked first, before the event is even looked
+ * up.** This is the operation the gate exists for: an invite is this app
+ * sending mail to people the host named, and an account that has not proved its
+ * own address must not be able to do that. First, so that an unverified caller
+ * cannot use the difference between the gate's refusal and a 404 to find out
+ * which event ids exist. See `services/email-verification`.
  */
 export async function inviteFamily(
   eventId: string,
@@ -163,6 +172,9 @@ export async function inviteFamily(
   familyId: string,
   now: Date = new Date(),
 ): Promise<InviteResult> {
+  const verified = await requireVerified(hostId);
+  if (!verified.ok) return verified;
+
   const event = await hostedEvent(eventId, hostId);
   if (!event) return { ok: false, reason: "NOT_FOUND" };
 

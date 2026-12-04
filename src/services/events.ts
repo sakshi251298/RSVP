@@ -3,6 +3,7 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { events, EVENT_STATUSES } from "@/db/schema";
 import { deriveToken, hashToken } from "@/lib/tokens";
+import { requireVerified } from "@/services/email-verification";
 
 /**
  * The event record — deliberately thin.
@@ -34,6 +35,12 @@ export interface EventInput {
   status?: EventStatus;
   location?: string | null;
   description?: string | null;
+  /**
+   * The host's accent colour, `#rrggbb`. Normalise with `parseThemeColor`
+   * before it reaches here: anything else is stored and then ignored by every
+   * reader, which is a colour the host believes they chose and cannot see.
+   */
+  themeColor?: string | null;
 }
 
 export interface EventView {
@@ -61,6 +68,8 @@ export interface EventView {
   timezone: string;
   rsvpDeadline: Date | null;
   maxPartySize: number | null;
+  /** `#rrggbb`, or null for the app's own accent. See `lib/event-theme`. */
+  themeColor: string | null;
   status: EventStatus;
   createdAt: Date;
   updatedAt: Date;
@@ -94,6 +103,7 @@ export function toEventView(event: EventRow): EventView {
     timezone: event.timezone,
     rsvpDeadline: event.rsvpDeadline,
     maxPartySize: event.maxPartySize,
+    themeColor: event.themeColor,
     status: event.status,
     createdAt: event.createdAt,
     updatedAt: event.updatedAt,
@@ -124,15 +134,36 @@ export async function hostedEvent(
 }
 
 /**
+ * The result of a creation attempt, which can now fail for a reason that has
+ * nothing to do with the event.
+ *
+ * A plain `EventView` return would have left the route to make the
+ * verification check itself, and a second route that creates an event — a
+ * server action behind a host page, say — would have had to remember to repeat
+ * it. A refusal in the return type cannot be forgotten: it does not typecheck.
+ */
+export type CreateEventResult =
+  | { ok: true; value: EventView }
+  | { ok: false; reason: "EMAIL_UNVERIFIED" };
+
+/**
  * Every event gets its general link at creation. Issuing it eagerly, rather
  * than on a later "enable sharing" call, means the host never has to think
  * about which link kind exists — and it means a host who only ever posts
  * publicly needs no invitation records at all.
+ *
+ * **An unverified account cannot get this far.** Creating an event is the first
+ * step of reaching other people — the general link is issued here, and it is
+ * shareable the moment it exists — so the gate is in front of the insert rather
+ * than in front of the invite alone. See `services/email-verification`.
  */
 export async function createEvent(
   hostId: string,
   input: EventInput,
-): Promise<EventView> {
+): Promise<CreateEventResult> {
+  const verified = await requireVerified(hostId);
+  if (!verified.ok) return verified;
+
   // The id is minted here rather than by the database default because the token
   // is derived from it: we need the id before the row exists to compute the hash
   // the row is inserted with. Postgres' gen_random_uuid() and node's randomUUID()
@@ -155,11 +186,12 @@ export async function createEvent(
       timezone: input.timezone,
       rsvpDeadline: input.rsvpDeadline ?? null,
       maxPartySize: input.maxPartySize ?? null,
+      themeColor: input.themeColor ?? null,
       status: input.status ?? "DRAFT",
     })
     .returning();
 
-  return toEventView(event);
+  return { ok: true, value: toEventView(event) };
 }
 
 export async function listEvents(hostId: string): Promise<EventView[]> {
@@ -245,6 +277,7 @@ export async function updateEvent(
   if (input.timezone !== undefined) changes.timezone = input.timezone;
   if (input.rsvpDeadline !== undefined) changes.rsvpDeadline = input.rsvpDeadline;
   if (input.maxPartySize !== undefined) changes.maxPartySize = input.maxPartySize;
+  if (input.themeColor !== undefined) changes.themeColor = input.themeColor;
   if (input.status !== undefined) changes.status = input.status;
 
   const [updated] = await getDb()

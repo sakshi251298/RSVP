@@ -16,7 +16,11 @@
  * token minted for one kind can never be replayed as another even if two rows
  * somehow shared an id.
  */
-export type TokenKind = "invitation" | "rsvp" | "event-general";
+export type TokenKind =
+  | "invitation"
+  | "rsvp"
+  | "event-general"
+  | "email-verification";
 
 /**
  * Fixed, well-known, and therefore worthless as a secret — which is the point.
