@@ -31,6 +31,27 @@ export const notFound = (what = "Resource") =>
   error(404, "NOT_FOUND", `${what} not found.`);
 
 /**
+ * The one refusal for an account that has not proved its email address.
+ *
+ * Here beside the other refusals rather than in `services/email-verification`,
+ * for the same reason none of the others lives in a service: a service that
+ * built `Response` objects would be a service the test harness has to go
+ * through HTTP to call. The *rule* is in the service — it decides — and this is
+ * only how the decision is spelled on the wire.
+ *
+ * Its own code, not a plain `forbidden()`: a client cannot do anything useful
+ * with "forbidden", and this is the one 403 in the app that the caller can
+ * actually fix. The message says how, and names no other account.
+ */
+export const emailUnverified = () =>
+  error(
+    403,
+    "EMAIL_UNVERIFIED",
+    "Confirm your email address before creating an event or inviting anyone. " +
+      "We sent a link when you signed up; visit /verify to send it again.",
+  );
+
+/**
  * Is this path segment a UUID?
  *
  * Every `[id]` segment in this app is fed to a query against a `uuid` column,

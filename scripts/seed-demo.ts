@@ -24,7 +24,15 @@ const db = getDb();
 // ---- the host -------------------------------------------------------------
 const [host] = await db
   .insert(users)
-  .values({ email: `demo-host-${Date.now()}@example.test`, displayName: "Priya Raman" })
+  .values({
+    email: `demo-host-${Date.now()}@example.test`,
+    displayName: "Priya Raman",
+    // The demo host is a verified account. Nothing in this script goes through
+    // the signup route, so there is no link to follow — and an unverified host
+    // is refused at the first `createEvent` below, which is correct behaviour
+    // and a useless demo.
+    emailVerifiedAt: new Date(),
+  })
   .returning();
 
 const sessionToken = deriveToken("rsvp", crypto.randomUUID(), 1); // opaque, 43 chars
@@ -35,7 +43,7 @@ await db.insert(sessions).values({
 });
 
 // ---- the event ------------------------------------------------------------
-const event = await createEvent(host.id, {
+const created = await createEvent(host.id, {
   title: "Diwali at the Ramans",
   description: "Dinner, fireworks in the garden, and far too many sweets.",
   location: "41 Linden Street, Oak Park",
@@ -46,6 +54,8 @@ const event = await createEvent(host.id, {
   maxPartySize: 8,
   status: "PUBLISHED",
 });
+if (!created.ok) throw new Error(`cannot seed an event: ${created.reason}`);
+const event = created.value;
 
 // ---- households -----------------------------------------------------------
 const households: { name: string; members: [string, string | null, string][] }[] = [

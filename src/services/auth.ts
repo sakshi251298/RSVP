@@ -4,6 +4,7 @@ import { sessions, users } from "@/db/schema";
 import { hashPassword, verifyPassword } from "@/auth/password";
 import { SESSION_MAX_AGE_SECONDS } from "@/auth/session-cookie";
 import { generateToken, hashToken } from "@/lib/tokens";
+import { sendVerificationEmail } from "@/services/email-verification";
 
 /**
  * Signup, sign-in and sign-out.
@@ -104,6 +105,19 @@ export async function signUp(input: {
     // than wrapped in a message built from the input.
     throw cause;
   }
+
+  // The verification link goes out before the session is minted, and a failure
+  // to send is *not* swallowed. A signup that quietly produced an account with
+  // no way to verify it would leave the person unable to invite anybody and
+  // with nothing to tell them why; the user row survives, so retrying the
+  // signup reports EMAIL_TAKEN and the person can ask for the link from
+  // `/verify` instead. That is a worse-looking failure than a silent one and a
+  // much better one to have.
+  await sendVerificationEmail({
+    id: user.id,
+    email: user.email,
+    displayName: input.displayName ?? null,
+  });
 
   return { ok: true, token: await mintSession(user.id), user };
 }
