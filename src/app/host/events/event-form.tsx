@@ -1,8 +1,10 @@
 import { Button } from "@/components/ui/button";
 import { instantToZonedWallClock } from "@/domain/reminder-window";
+import { editableDescription } from "@/domain/rich-text";
 import type { EventView } from "@/services/events";
 import { Field } from "../families/fields";
-import { FieldError, SelectField } from "./fields";
+import { DescriptionField } from "./description-field";
+import { FieldError, SelectField, errorId, fieldAria } from "./fields";
 import { timeZoneNames } from "./time-zones";
 
 /**
@@ -31,13 +33,15 @@ const MESSAGES: Record<string, string> = {
   rsvpDeadline: "The RSVP deadline must not be after the event starts.",
   location: "That location is too long.",
   maxPartySize: "A maximum party size is a whole number, from 1 to 1000.",
+  description:
+    "That description is too long. 5000 characters of text is the limit — the formatting does not count towards it.",
   themeColor:
     "A colour is six hex digits, like #a21caf. Named colours are not accepted.",
 };
 
 function Message({ field, on }: { field: string; on: string | null }) {
   if (on !== field) return null;
-  return <FieldError>{MESSAGES[field]}</FieldError>;
+  return <FieldError id={errorId(field)}>{MESSAGES[field]}</FieldError>;
 }
 
 /** An instant as the event's own clock reads it, for a `datetime-local` box. */
@@ -60,6 +64,12 @@ export function EventForm({
   submitLabel: string;
 }) {
   const zone = event?.timezone ?? null;
+  /**
+   * The description box is filled from the column, which holds either prose or
+   * sanitised markup. `editableDescription` says which of the two it is, and
+   * takes our own marker off so the host never has to look at it.
+   */
+  const description = editableDescription(event?.description);
 
   return (
     <form action={action} className="flex flex-col gap-5">
@@ -69,6 +79,7 @@ export function EventForm({
         <Field
           label="Title"
           name="title"
+          {...fieldAria("title", error, { hint: true })}
           required
           maxLength={200}
           autoComplete="off"
@@ -83,6 +94,7 @@ export function EventForm({
         <SelectField
           label="Time zone"
           name="timezone"
+          {...fieldAria("timezone", error, { hint: true })}
           required
           options={timeZoneNames()}
           placeholder="Choose a time zone"
@@ -97,6 +109,7 @@ export function EventForm({
           <Field
             label="Starts"
             name="startsAt"
+            {...fieldAria("startsAt", error, { hint: true })}
             type="datetime-local"
             defaultValue={wallClock(event?.startsAt ?? null, event?.timezone ?? "UTC")}
             hint="The event's own clock, in the zone above."
@@ -107,6 +120,7 @@ export function EventForm({
           <Field
             label="Ends (optional)"
             name="endsAt"
+            {...fieldAria("endsAt", error, { hint: true })}
             type="datetime-local"
             defaultValue={wallClock(event?.endsAt ?? null, event?.timezone ?? "UTC")}
             hint="Leave blank if you would rather not say."
@@ -119,6 +133,7 @@ export function EventForm({
         <Field
           label="Location (optional)"
           name="location"
+          {...fieldAria("location", error)}
           maxLength={500}
           autoComplete="off"
           placeholder="14 Oak Street"
@@ -127,11 +142,30 @@ export function EventForm({
         <Message field="location" on={error} />
       </div>
 
+      {/*
+        The one field on this form whose value is rendered to people who have
+        no account, so it is also the only one sanitised twice — see
+        `domain/rich-text`. The editor is a client component, because a WYSIWYG
+        cannot be anything else; the textarea inside it is not, and that
+        textarea is what posts.
+      */}
+      <div className="flex flex-col gap-1.5">
+        <DescriptionField
+          defaultBody={description.body}
+          defaultFormat={description.format}
+          errorMessageId={
+            error === "description" ? errorId("description") : undefined
+          }
+        />
+        <Message field="description" on={error} />
+      </div>
+
       <div className="grid gap-5 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Field
             label="RSVP deadline (optional)"
             name="rsvpDeadline"
+            {...fieldAria("rsvpDeadline", error, { hint: true })}
             type="datetime-local"
             defaultValue={wallClock(
               event?.rsvpDeadline ?? null,
@@ -145,6 +179,7 @@ export function EventForm({
           <Field
             label="Largest party (optional)"
             name="maxPartySize"
+            {...fieldAria("maxPartySize", error, { hint: true })}
             type="number"
             min={1}
             max={1000}
@@ -171,6 +206,7 @@ export function EventForm({
         <Field
           label="Accent colour (optional)"
           name="themeColor"
+          {...fieldAria("themeColor", error, { hint: true })}
           maxLength={7}
           autoComplete="off"
           spellCheck={false}

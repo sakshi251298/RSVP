@@ -8,6 +8,7 @@ import {
   timeZoneAbbreviation,
 } from "@/domain/deadline";
 import { Badge } from "@/components/ui/badge";
+import { EventDescription } from "@/components/event-description";
 import { RsvpForm } from "./rsvp-form";
 import { pageStyles } from "./styles";
 import { eventAccent } from "./accent";
@@ -340,11 +341,25 @@ export default async function InvitePage({
             ) : null}
           </dl>
 
-          {event.description ? (
-            <p className="mt-6 border-t border-border pt-6 whitespace-pre-wrap text-muted-foreground">
-              {event.description}
-            </p>
-          ) : null}
+          {/*
+            The host's own words — the one place on this page where markup one
+            person wrote is rendered to everybody holding the link.
+
+            It goes through the allow-list again here, on the way out. That is
+            not redundant: it is what protects a guest from a row that never
+            went through the write boundary, and it is what keeps a description
+            written before KAN-24 as the plain text it is, escaped rather than
+            parsed. See `domain/rich-text`.
+
+            `EventDescription` is a server component with no hooks. The editor
+            that produced this markup is a client component — a WYSIWYG cannot
+            be anything else — but nothing on the guest's side of it is,
+            because this page has to be legible before any bundle lands.
+          */}
+          <EventDescription
+            stored={event.description}
+            className="mt-6 border-t border-border pt-6 text-muted-foreground"
+          />
         </div>
       </article>
 
