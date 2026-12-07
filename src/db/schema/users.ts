@@ -85,6 +85,39 @@ export const DEFAULT_USER_ROLE: UserRole = "USER";
  *   - `verification_expires_at` — when the link stops working. It has to be a
  *     column: the token is a bare digest with no room for a claim, so the
  *     expiry cannot travel inside it the way a JWT's would.
+ *
+ * **Password reset (KAN-17) is the same four columns again, deliberately.** A
+ * reset link is a capability link into an account exactly as a verification
+ * link is, and there is one pending reset per account at a time — so the same
+ * shape applies, without a `password_resets` table and, far more importantly,
+ * without a *second* token mechanism. Two ways of minting a link in one auth
+ * system is how one of them rots: the one with fewer readers stops being
+ * hardened alongside the first, and nobody notices until it is the one that
+ * leaks.
+ *
+ *   - `password_reset_token_version` — incremented by every issue, which makes
+ *     the previous link stop matching, and incremented *again* by a completed
+ *     reset, which makes the spent link stop matching. Starts at **0**,
+ *     meaning no link has ever been issued.
+ *   - `password_reset_token_hash` — the lookup key and the only thing stored.
+ *     Unique, because the lookup is a single indexed query by hash. A dump
+ *     without `TOKEN_SECRET` yields no working link into any account, which
+ *     matters more here than anywhere else in this app: this link sets a
+ *     password.
+ *   - `password_reset_expires_at` — when the link stops working. A column for
+ *     the same reason as verification's. The window is an hour rather than a
+ *     day; see `RESET_TTL_MS`.
+ *   - `password_reset_used_at` — what makes the link **single use** while
+ *     still letting a second visit be answered. The row is left in place once
+ *     a reset completes, so somebody who follows their own link twice, or
+ *     whose mail client prefetched it, is told "that is already done" rather
+ *     than "that link opens nothing". The same choice `email_verified_at`
+ *     makes. Cleared when a fresh link is issued, or a new link would arrive
+ *     already looking spent.
+ *
+ * Note what is *not* here: no column records that a reset happened for anything
+ * else's benefit. Revoking the account's sessions is a write to `sessions`,
+ * where session state already lives — see `completePasswordReset`.
  */
 export const users = pgTable(
   "users",
@@ -115,6 +148,16 @@ export const users = pgTable(
     verificationExpiresAt: timestamp("verification_expires_at", {
       withTimezone: true,
     }),
+    passwordResetTokenVersion: integer("password_reset_token_version")
+      .notNull()
+      .default(0),
+    passwordResetTokenHash: text("password_reset_token_hash"),
+    passwordResetExpiresAt: timestamp("password_reset_expires_at", {
+      withTimezone: true,
+    }),
+    passwordResetUsedAt: timestamp("password_reset_used_at", {
+      withTimezone: true,
+    }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -125,5 +168,6 @@ export const users = pgTable(
   (t) => [
     unique("users_email_uq").on(t.email),
     unique("users_verification_token_hash_uq").on(t.verificationTokenHash),
+    unique("users_password_reset_token_hash_uq").on(t.passwordResetTokenHash),
   ],
 );

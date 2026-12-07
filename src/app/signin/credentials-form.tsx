@@ -65,6 +65,7 @@ export function CredentialsForm({
   error,
   autoComplete,
   requireMinLength = false,
+  forgotPasswordHref,
 }: {
   action: string;
   submitLabel: string;
@@ -72,6 +73,15 @@ export function CredentialsForm({
   error: string | null;
   autoComplete: "current-password" | "new-password";
   requireMinLength?: boolean;
+  /**
+   * Where "Forgot your password?" goes, when the page wants one. Sign-in does;
+   * signup has nothing to forget yet.
+   *
+   * A prop rather than a constant in here, because a link that appeared on both
+   * forms would be a link offering to reset a password on the page where the
+   * person is busy choosing one.
+   */
+  forgotPasswordHref?: string;
 }) {
   // Sanitised here as well as in the route. The route is what actually decides
   // where the browser goes, but `next` arrives from the query string and is
@@ -123,9 +133,26 @@ export function CredentialsForm({
         </div>
 
         <div className="grid gap-1.5">
-          <label className={FIELD_LABEL} htmlFor="password">
-            Password
-          </label>
+          {/*
+            The label and the way out, on one line. It sits beside the field it
+            is about rather than under the button, which is where a person who
+            has just failed to remember their password is looking.
+
+            It is a standing affordance and not a statement about any address,
+            so it is deliberately outside the `role="alert"` a bounced-back
+            person hears first — "forgot your password?" read out as the reason
+            a sign-in failed would be an answer the route refuses to give.
+          */}
+          <div className="flex items-baseline justify-between gap-4">
+            <label className={FIELD_LABEL} htmlFor="password">
+              Password
+            </label>
+            {forgotPasswordHref ? (
+              <a className="text-sm underline text-muted-foreground" href={forgotPasswordHref}>
+                Forgot your password?
+              </a>
+            ) : null}
+          </div>
           <Input
             id="password"
             name="password"

@@ -20,7 +20,8 @@ export type TokenKind =
   | "invitation"
   | "rsvp"
   | "event-general"
-  | "email-verification";
+  | "email-verification"
+  | "password-reset";
 
 /**
  * Fixed, well-known, and therefore worthless as a secret — which is the point.

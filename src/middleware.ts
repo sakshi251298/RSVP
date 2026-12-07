@@ -24,6 +24,14 @@ import { NextResponse } from "next/server";
  * reason: the account directory is a page listing named people and their email
  * addresses, so it must not rest in a shared cache, stay on the disk of a
  * shared machine, reach a crawler, or announce where it was opened from.
+ *
+ * `/reset-password` is in it for the original reason, and more sharply than
+ * `/invite` is: that URL carries the token that *sets a password*. A `Referer`
+ * on the first outbound click, a crawler reaching a pasted link, or a cache
+ * entry left behind on a library machine each hand over the whole account. The
+ * request form at `/reset-password` has no token in its path and is covered
+ * anyway — it costs nothing, and a page about somebody's password has no
+ * business in a shared cache either.
  */
 export function middleware(_request: Request): NextResponse {
   const response = NextResponse.next();
@@ -37,5 +45,10 @@ export function middleware(_request: Request): NextResponse {
 }
 
 export const config = {
-  matcher: ["/invite/:path*", "/host/:path*", "/admin/:path*"],
+  matcher: [
+    "/invite/:path*",
+    "/host/:path*",
+    "/admin/:path*",
+    "/reset-password/:path*",
+  ],
 };

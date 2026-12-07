@@ -48,6 +48,46 @@ export function verificationEmail(
   };
 }
 
+/**
+ * The password reset link.
+ *
+ * It carries one thing the verification message does not have to: what to do if
+ * the request was not yours. A reset link arriving unasked is how a person
+ * finds out somebody is trying to get into their account, and the useful
+ * instruction is "ignore it, your password has not changed" — not an alarm they
+ * cannot act on.
+ *
+ * It also warns that a reset signs the person out everywhere, because that is
+ * surprising if it is not said and alarming if it is discovered. Nothing in the
+ * body names an account or quotes an address beyond the envelope's own `to`:
+ * the text is readable by anyone the mail is forwarded to.
+ */
+export function passwordResetEmail(
+  to: string,
+  resetToken: string,
+  ctx: { recipientName: string | null },
+): EmailMessage {
+  const link = appLink(`/reset-password/${encodeURIComponent(resetToken)}`);
+  return {
+    to,
+    subject: "Reset your password",
+    text: [
+      ctx.recipientName ? `Hi ${ctx.recipientName},` : "Hi,",
+      "",
+      `Somebody asked to reset the password for this address. If it was you,`,
+      `choose a new password here:`,
+      link,
+      "",
+      `The link works once and stops working after one hour. Setting a new`,
+      `password also signs you out everywhere, so you will need to sign in`,
+      `again on your other devices.`,
+      "",
+      `If it was not you, you can ignore this message — your password has not`,
+      `changed, and nobody can change it without this link.`,
+    ].join("\n"),
+  };
+}
+
 export interface InvitationEmailContext {
   eventTitle: string;
   hostName: string | null;
