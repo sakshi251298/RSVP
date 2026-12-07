@@ -43,6 +43,18 @@ describe("the invitation page's headers", () => {
     expect(config.matcher).toContain("/invite/:path*");
     expect(config.matcher).toContain("/host/:path*");
     expect(config.matcher).toContain("/admin/:path*");
+    // KAN-17: the reset page's URL *is* the capability, and the capability is
+    // "choose this account's password".
+    expect(config.matcher).toContain("/reset-password/:path*");
+  });
+
+  it("covers the password reset page, whose URL sets a password", () => {
+    // The same reason as `/invite`, with more at stake. A `Referer` header or a
+    // shared cache entry hands this URL, and so the account, to someone else.
+    const headers = headersFor("/reset-password/SOME-RESET-TOKEN");
+    expect(headers.get("referrer-policy")).toBe("no-referrer");
+    expect(headers.get("x-robots-tag")).toContain("noindex");
+    expect(headers.get("cache-control")).toContain("no-store");
   });
 
   it("tells crawlers and intermediaries to keep the page to themselves", () => {

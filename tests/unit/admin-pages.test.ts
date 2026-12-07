@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import AccountsPage from "@/app/admin/accounts/page";
-import { auditMarkup, describeViolations } from "../helpers/axe";
 import { createUser } from "../helpers/factories";
 
 /**
@@ -118,40 +117,15 @@ describe("the account directory and a signed-out visitor", () => {
   });
 });
 
-/**
- * The WCAG 2.2 AA audit for this page, in each state a viewer can land in.
+/*
+ * The WCAG 2.2 AA audit for this page used to live here, and it was audited
+ * properly — in every state a viewer can land in, refusals included. It was
+ * also not part of the thing CI calls "the accessibility check", which runs
+ * `tests/unit/a11y-audit.test.ts` by name. KAN-38 moved it there, along with
+ * the audits that were sitting in two other files for the same good reason.
+ * One audit nobody has to remember to run beats four.
  *
- * KAN-22's audit covers the public invitation page and the host dashboard —
- * the two pages that were in its scope. A page added later is audited by the
- * ticket that adds it, in its own file, rather than by widening that one. The
- * refusal state is audited too, for the reason KAN-22 gives: a page that is
- * clean when it has a list and broken when it has a refusal is a broken page.
- *
- * What this can and cannot see is documented on `helpers/axe`: markup yes,
- * colour and focus order no. The colours here come from the design system and
- * are covered by `theme-contrast.test.ts`.
+ * It is covered more thoroughly there than it was here: the four refusals a
+ * role change can produce, and the notice after one succeeds, are states this
+ * page can be in and were not being audited in any file.
  */
-describe("the account directory, audited", () => {
-  it("has no WCAG 2.2 AA violations for an ADMIN", async () => {
-    const admin = await createUser({ role: "ADMIN" });
-    await createUser({ role: "USER" });
-
-    const violations = await auditMarkup(await render(admin.token));
-    expect(violations, describeViolations(violations)).toEqual([]);
-  });
-
-  it("has no violations for a MANAGER, who sees no controls", async () => {
-    const manager = await createUser({ role: "MANAGER" });
-    await createUser({ role: "USER" });
-
-    const violations = await auditMarkup(await render(manager.token));
-    expect(violations, describeViolations(violations)).toEqual([]);
-  });
-
-  it("has no violations in the refusal a USER sees", async () => {
-    const user = await createUser({ role: "USER" });
-
-    const violations = await auditMarkup(await render(user.token));
-    expect(violations, describeViolations(violations)).toEqual([]);
-  });
-});

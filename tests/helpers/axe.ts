@@ -102,8 +102,36 @@ export async function auditMarkup(
     { runScripts: "outside-only", pretendToBeVisual: true },
   );
 
+  /*
+   * jsdom implements neither `elementFromPoint` nor `elementsFromPoint`, and
+   * axe calls them from `isModalOpen` — it samples five viewport points to
+   * decide whether a modal is covering the page, which it needs before
+   * answering "does this page have an `h1`" (a heading behind an open dialog
+   * does not count).
+   *
+   * Without them the call **threw**, axe caught the error, recorded
+   * `error-occurred` on the node, and skipped the rule. Nothing surfaced:
+   * the rule reported neither a pass nor a violation, so every page went
+   * through `page-has-heading-one` and `landmark-one-main` untested while the
+   * audit came back green. KAN-38 found it on a page that genuinely has no
+   * `h1` and watched it pass.
+   *
+   * Returning an empty stack is the right answer for a static document: there
+   * is no layout here and no modal, so `isModalOpen` resolves to false and
+   * both rules evaluate the markup as written.
+   */
+  const hitTest = {
+    elementFromPoint: () => null,
+    elementsFromPoint: () => [] as Element[],
+  };
+  Object.assign(dom.window.document, hitTest);
+
   try {
     dom.window.eval(AXE_SOURCE);
+    // axe installs its own `elementsFromPoint` shim over the document when the
+    // method is absent, and that shim calls `elementFromPoint`. Re-assigning
+    // after the eval keeps both pointing at the stub above.
+    Object.assign(dom.window.document, hitTest);
 
     const run = (
       dom.window as unknown as {

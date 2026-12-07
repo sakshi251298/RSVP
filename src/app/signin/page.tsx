@@ -45,12 +45,32 @@ export default async function SignInPage({
         </>
       }
     >
+      {/*
+        A reset signs the person out of every device, this one included (see
+        `completePasswordReset`). That is surprising if nobody says so and
+        alarming if it is merely discovered, so it is said here, where the
+        reset route lands them.
+
+        `role="status"`, not `alert`: it is the expected outcome of what they
+        just did, not an interruption. It names no address, because the reset
+        route puts none in the URL.
+      */}
+      {oneOf(search, "reset") === "1" ? (
+        <div className="mb-4 rounded-md border border-border bg-muted px-4 py-3 text-sm text-foreground">
+          <p role="status">
+            Your password is changed, and you have been signed out on every
+            device. Sign in with the new password.
+          </p>
+        </div>
+      ) : null}
+
       <CredentialsForm
         action="/api/v1/auth/signin"
         submitLabel="Sign in"
         next={oneOf(search, "next")}
         error={oneOf(search, "error")}
         autoComplete="current-password"
+        forgotPasswordHref="/reset-password"
       />
     </AuthShell>
   );

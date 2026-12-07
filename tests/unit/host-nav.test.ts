@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import HostLayout from "@/app/host/layout";
 import InvitePage from "@/app/invite/[token]/page";
-import { auditMarkup, describeViolations } from "../helpers/axe";
 import {
   createUser,
   createFamily,
@@ -109,26 +108,12 @@ describe("the host navigation", () => {
     expect(html).not.toMatch(/\brgba?\(/);
   });
 
-  it("meets WCAG 2.2 AA (automated)", async () => {
-    const host = await createUser();
-    /*
-      A bare bar is not a document, and axe's document-level rules (a `main`
-      landmark, a heading, a page title) would all fire on the fragment rather
-      than on anything real. Those are covered on the pages themselves in
-      `a11y-audit`, which renders whole ones.
-    */
-    const violations = await auditMarkup(await renderNav(host.token), {
-      skip: {
-        "landmark-one-main": "a layout fragment is not a whole document",
-        "page-has-heading-one": "a layout fragment is not a whole document",
-        region: "the page beneath supplies the main landmark",
-      },
-    });
-    expect(
-      violations.length,
-      violations.length === 0 ? "" : describeViolations(violations),
-    ).toBe(0);
-  });
+  /*
+    The automated audit of this bar lives in `tests/unit/a11y-audit.test.ts`,
+    which is the file CI runs by name as "the accessibility check". KAN-38
+    moved it there with the rest; it covers the signed-in bar, the unverified
+    banner below, and a signed-out visitor who gets no bar at all.
+  */
 });
 
 /**

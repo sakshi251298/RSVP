@@ -67,8 +67,18 @@ function Recipient({
   return (
     <li className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
       <span className="text-foreground">{name}</span>
+      {/*
+        The address says it is an address. A sighted host reads two sizes of
+        grey and knows which is the name and which the email; read aloud it was
+        "Ravi ravi at example dot test response link" — three facts about
+        somebody's relative run together, and this is the list a host checks to
+        see who actually got the mail.
+      */}
       {email ? (
-        <span className="text-xs text-muted-foreground">{email}</span>
+        <span className="text-xs text-muted-foreground">
+          <span className="sr-only">emailed at </span>
+          {email}
+        </span>
       ) : null}
       {/*
         Which of the two links this person was sent. Said in words rather than
@@ -209,7 +219,24 @@ function Household({
           <form action={inviteFamiliesAction}>
             <input type="hidden" name="eventId" value={invitation.eventId} />
             <input type="hidden" name="familyId" value={invitation.familyId} />
-            <Button type="submit" variant="outline" size="sm">
+            {/*
+              Named for its household, like Revoke beside it and like the copy
+              buttons above it. This page is one card per household, so without
+              it a guest list of ten reads as ten identical "Re-send
+              invitation" entries in a screen reader's control list — and
+              re-sending is a mail to somebody's relatives. SC 2.4.6. The
+              visible words stay inside the name, for SC 2.5.3.
+            */}
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              aria-label={
+                revoked
+                  ? `Invite again: ${invitation.familyName}`
+                  : `Re-send invitation to ${invitation.familyName}`
+              }
+            >
               {revoked ? "Invite again" : "Re-send invitation"}
             </Button>
           </form>
@@ -363,13 +390,13 @@ export default async function InvitationsPage({
       ) : null}
 
       {sent ? (
-        <Notice title="Invitations sent">
+        <Notice takeFocus title="Invitations sent">
           Check each household below for who was emailed and who could not be
           reached.
         </Notice>
       ) : null}
       {one("revoked") ? (
-        <Notice tone="danger" title="Invitation revoked">
+        <Notice takeFocus tone="danger" title="Invitation revoked">
           That household&rsquo;s links no longer work. The household is still
           listed below, marked as revoked.
         </Notice>
@@ -391,7 +418,16 @@ export default async function InvitationsPage({
 
       <Card className="mt-8 gap-4 py-5">
         <CardHeader>
-          <CardTitle>Invite households</CardTitle>
+          {/*
+            An `h2`, where this was a `CardTitle` — which renders an `h3`.
+            When the event has a general link there is an `h2` above it and the
+            outline held; with no general link the "The public link" section
+            is not drawn, and the first heading after the `h1` was this `h3`.
+            So the outline of this page depended on whether one optional
+            section happened to be present, which is not a thing to leave to
+            chance on the screen that holds forty controls.
+          */}
+          <h2 className="text-lg font-semibold">Invite households</h2>
         </CardHeader>
         <CardContent>
           {uninvited.length === 0 ? (

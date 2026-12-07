@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:a11y": "vitest run tests/unit/a11y-audit.test.ts tests/unit/theme-contrast.test.ts",
+    "test:a11y": "vitest run tests/unit/a11y-audit.test.ts tests/unit/theme-contrast.test.ts tests/unit/reset-pages.test.ts tests/api/reset-page.test.ts",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:generate": "drizzle-kit generate && tsx scripts/unqualify-migrations.ts",
