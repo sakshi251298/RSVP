@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -6,21 +7,21 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { currentUserFromCookieStore } from "@/auth/session-cookie";
 
 /**
- * Still a placeholder page — the authoring and host-facing screens arrive with
- * their own tickets. What changed in KAN-19 is how it is styled: this is the
- * one page converted off the hand-written `styles.ts` approach and onto
- * Tailwind plus the components in `src/components/ui`, as proof the system
- * works from token to utility to component to rendered page.
+ * The front door.
  *
- * Every colour, size, radius and gap below is a token. There is not a single
- * literal value, and that is the thing to copy when converting the invite page
- * (KAN-20) and the dashboard (KAN-21): if a style cannot be expressed with a
- * token, add the token to `globals.css` rather than reaching for an arbitrary
- * value here.
+ * Every colour, size, radius and gap below is a token — there is not a single
+ * literal value, which is the convention `globals.css` holds for the whole app.
+ *
+ * It carries a way onward because signing in sends you here by default, and a
+ * page with no links is a dead end: a host who has just proved who they are
+ * would otherwise have to type a URL to reach anything they own.
  */
-export default function HomePage() {
+export default async function HomePage() {
+  const user = await currentUserFromCookieStore();
+
   return (
     <main className="mx-auto flex min-h-screen max-w-2xl flex-col justify-center gap-8 px-4 py-16">
       <header className="flex flex-col items-start gap-3">
@@ -51,9 +52,48 @@ export default function HomePage() {
         </CardContent>
       </Card>
 
-      <p className="text-sm text-muted-foreground">
-        Event creation and the host dashboard are still being built.
-      </p>
+      <nav className="flex flex-wrap items-center gap-4 text-sm">
+        {user ? (
+          <>
+            <Link
+              className="text-primary underline-offset-4 hover:underline"
+              href="/host/events"
+            >
+              Your events
+            </Link>
+            <Link
+              className="text-primary underline-offset-4 hover:underline"
+              href="/host/families"
+            >
+              Your households
+            </Link>
+            {/*
+              No name and no address here, the same rule the host nav follows:
+              this page is reachable on a shared or borrowed screen, and who is
+              signed in is not worth announcing to whoever walks past.
+            */}
+            <span className="text-muted-foreground">You are signed in.</span>
+          </>
+        ) : (
+          <>
+            <Link
+              className="text-primary underline-offset-4 hover:underline"
+              href="/signin"
+            >
+              Sign in
+            </Link>
+            <Link
+              className="text-primary underline-offset-4 hover:underline"
+              href="/signup"
+            >
+              Create an account
+            </Link>
+            <span className="text-muted-foreground">
+              Guests need neither — an invitation link is enough.
+            </span>
+          </>
+        )}
+      </nav>
     </main>
   );
 }

@@ -10,8 +10,10 @@
  *
  * Run: pnpm exec tsx --env-file=.env scripts/seed-demo.ts
  */
+import { eq } from "drizzle-orm";
 import { getDb, closeDb } from "@/db/client";
 import { users, sessions } from "@/db/schema";
+import { hashPassword } from "@/auth/password";
 import { deriveToken, hashToken } from "@/lib/tokens";
 import { createEvent } from "@/services/events";
 import { createFamily, addMember } from "@/services/families";
@@ -22,11 +24,24 @@ const BASE = process.env.DEMO_BASE_URL ?? "http://127.0.0.1:3100";
 const db = getDb();
 
 // ---- the host -------------------------------------------------------------
+/**
+ * A fixed address and password, so the demo host can be signed in through the
+ * real form rather than only through the dev session route. The point of the
+ * demo is to exercise what a person actually does, and since KAN-14 that
+ * includes signing in.
+ */
+const HOST_EMAIL = "priya@example.test";
+const HOST_PASSWORD = "diwali-demo-password";
+
+// Re-runnable: drop the previous demo host so the fixed address stays unique.
+await db.delete(users).where(eq(users.email, HOST_EMAIL));
+
 const [host] = await db
   .insert(users)
   .values({
-    email: `demo-host-${Date.now()}@example.test`,
+    email: HOST_EMAIL,
     displayName: "Priya Raman",
+    passwordHash: await hashPassword(HOST_PASSWORD),
     // The demo host is a verified account. Nothing in this script goes through
     // the signup route, so there is no link to follow — and an unverified host
     // is refused at the first `createEvent` below, which is correct behaviour
@@ -164,6 +179,13 @@ console.log(`\n${line}`);
 console.log("  ANYONE — the general event link (creates an ad-hoc household)");
 console.log(line);
 console.log(`  ${BASE}/invite/${deriveToken("event-general", event.id, 1)}`);
+
+console.log(`\n${line}`);
+console.log("  SIGN IN AS THE HOST — the real form, no shortcut");
+console.log(line);
+console.log(`  ${BASE}/signin`);
+console.log(`  email:    ${HOST_EMAIL}`);
+console.log(`  password: ${HOST_PASSWORD}`);
 console.log(`\n  event id: ${event.id}\n`);
 
 await closeDb();
