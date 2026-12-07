@@ -81,9 +81,30 @@ export default async function VerifyPendingPage({
           address on your account reaches you.
         </p>
 
+        {/*
+          All three of these are the outcome of the one form on this page, and
+          all three take focus on load.
+
+          The form posts, the action redirects, and the answer is simply
+          *present* in the markup of the next page rather than inserted into a
+          live one — which is the case several screen readers say nothing at
+          all about, `role="alert"` or not. Moving focus is what says it. On
+          this page especially: somebody who cannot tell whether the button did
+          anything presses it again, and the thing behind the button is a rate
+          limiter that will then refuse them.
+
+          `autofocus` on `tabindex="-1"` is HTML and not script, which this
+          page needs — it is where a locked-out host is sent, and it works with
+          scripting off.
+
+          Whether it is actually *spoken* is unverified. See the manual
+          checklist in `docs/a11y/wcag-2.2-aa.md`.
+        */}
         {sent === "1" ? (
           <p
             role="status"
+            tabIndex={-1}
+            autoFocus
             className="mt-6 rounded-md border border-border bg-muted px-4 py-3 text-sm text-foreground"
           >
             A new link is on its way. It works once and stops working after 24
@@ -93,6 +114,8 @@ export default async function VerifyPendingPage({
         {sent === "rate_limited" ? (
           <p
             role="alert"
+            tabIndex={-1}
+            autoFocus
             className="mt-6 rounded-md border border-destructive bg-destructive/10 px-4 py-3 text-sm text-foreground"
           >
             That is a lot of links in a short time. Please wait a while before
@@ -102,6 +125,8 @@ export default async function VerifyPendingPage({
         {sent === "already" ? (
           <p
             role="status"
+            tabIndex={-1}
+            autoFocus
             className="mt-6 rounded-md border border-border bg-muted px-4 py-3 text-sm text-foreground"
           >
             Your address is already confirmed, so nothing was sent.

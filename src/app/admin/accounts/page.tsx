@@ -91,7 +91,9 @@ export default async function AccountsPage({
         role takes effect on that person&rsquo;s next request.
       </p>
 
-      {changed ? <Notice>{changed} now has a new role.</Notice> : null}
+      {changed ? (
+        <Notice takeFocus>{changed} now has a new role.</Notice>
+      ) : null}
       {error === "forbidden" ? (
         <Problem>Your account is not permitted to change roles.</Problem>
       ) : null}
@@ -190,15 +192,39 @@ function AccountCard({
             className="flex flex-col gap-3 sm:flex-row sm:items-end"
           >
             <input type="hidden" name="userId" value={account.id} />
+            {/*
+              Both controls name the account they act on.
+
+              This page is one row per registered address, and every row used
+              to carry a select labelled "Role" and a button reading "Change
+              role" — correct markup, with a real `label[for]` and a unique
+              id, and unusable in a control list: forty accounts read as forty
+              identical pairs. The row is the context a sighted administrator
+              reads; this is that row, said. SC 2.4.6.
+
+              The address is appended inside the label rather than replacing
+              it, so the visible word "Role" is still the start of the
+              accessible name and the button's visible words are still inside
+              its own (SC 2.5.3). Changing the wrong person's role is not a
+              typo — it is a privilege grant.
+            */}
             <SelectField
               className="sm:flex-1"
               id={`role-${account.id}`}
-              label="Role"
+              label={
+                <>
+                  Role<span className="sr-only"> for {account.email}</span>
+                </>
+              }
               name="role"
               options={USER_ROLES}
               value={account.role}
             />
-            <Button type="submit" variant="outline">
+            <Button
+              type="submit"
+              variant="outline"
+              aria-label={`Change role for ${account.email}`}
+            >
               Change role
             </Button>
           </form>

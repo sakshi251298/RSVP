@@ -64,12 +64,21 @@ export default async function FamiliesPage({
         </Problem>
       ) : null}
       {one("deleted") ? (
-        <Notice>The household and its member list have been deleted.</Notice>
+        <Notice takeFocus>
+          The household and its member list have been deleted.
+        </Notice>
       ) : null}
 
       <Card className="mt-8 gap-4 py-5">
         <CardHeader>
-          <CardTitle>New household</CardTitle>
+          {/*
+            An `h2`, where this was a `CardTitle`. `CardTitle` renders an `h3`,
+            and the only heading above it is this page's `h1` — so the outline
+            jumped a level, on the ladder a screen-reader user climbs to find
+            this form at all. The level is the semantics; the size is the
+            class, and it is unchanged.
+          */}
+          <h2 className="text-lg font-semibold">New household</h2>
         </CardHeader>
         <CardContent>
           <form
