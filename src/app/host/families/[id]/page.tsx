@@ -69,14 +69,37 @@ function Member({
               <Badge variant="warning">Retired</Badge>
             )}
           </CardTitle>
+          {/*
+            Every control in this row says whose row it is.
+
+            A household of nine members is eighteen controls, and without a
+            name of its own each one reads "Edit", "Remove", "Edit",
+            "Remove" — so a screen-reader user pulling up the page's list of
+            controls, which is how they navigate a page of repeated rows, gets
+            eighteen entries and no way to tell which is Ravi's. A sighted host
+            reads the row the button sits in; this is the same information,
+            said. SC 2.4.6.
+
+            The visible word stays *inside* the accessible name rather than
+            being replaced by it (SC 2.5.3): a host using voice control says
+            "click Remove" and this still matches.
+          */}
           <div className="flex items-center gap-2">
             {editing ? (
               <Button asChild variant="ghost" size="sm">
-                <Link href={`/host/families/${familyId}`}>Cancel</Link>
+                <Link
+                  href={`/host/families/${familyId}`}
+                  aria-label={`Cancel editing ${member.name}`}
+                >
+                  Cancel
+                </Link>
               </Button>
             ) : (
               <Button asChild variant="outline" size="sm">
-                <Link href={`/host/families/${familyId}?editing=${member.id}`}>
+                <Link
+                  href={`/host/families/${familyId}?editing=${member.id}`}
+                  aria-label={`Edit ${member.name}`}
+                >
                   Edit
                 </Link>
               </Button>
@@ -88,7 +111,12 @@ function Member({
             <form action={removeMemberAction}>
               <input type="hidden" name="familyId" value={familyId} />
               <input type="hidden" name="memberId" value={member.id} />
-              <Button type="submit" variant="destructive" size="sm">
+              <Button
+                type="submit"
+                variant="destructive"
+                size="sm"
+                aria-label={`Remove ${member.name} from this household`}
+              >
                 Remove
               </Button>
             </form>
@@ -97,7 +125,22 @@ function Member({
 
         {editing ? (
           <CardContent>
-            <form action={updateMemberAction} className="flex flex-col gap-4">
+            {/*
+              A named form, which makes it a `form` landmark announced as
+              "Edit Ravi" on entry. Without it the four fields inside read as
+              "Name", "Email", "Phone", "Relationship" with nothing saying
+              whose — and on a household page there may be nine such forms, one
+              per member, every one of them worded identically.
+
+              A `fieldset` with a `legend` would do the same job; a named form
+              does it without adding a visible box to a row that is already a
+              card inside a list item.
+            */}
+            <form
+              action={updateMemberAction}
+              aria-label={`Edit ${member.name}`}
+              className="flex flex-col gap-4"
+            >
               <input type="hidden" name="familyId" value={familyId} />
               <input type="hidden" name="memberId" value={member.id} />
               <Field
@@ -134,20 +177,52 @@ function Member({
                 placeholder="Daughter"
               />
               <div className="flex items-center gap-3">
-                <Button type="submit">Save changes</Button>
+                <Button type="submit" aria-label={`Save changes to ${member.name}`}>
+                  Save changes
+                </Button>
               </div>
             </form>
           </CardContent>
         ) : (
-          <CardContent className="flex flex-col gap-0.5 text-sm text-muted-foreground">
-            {/*
-              "No email" rather than a blank: a member without an address is a
-              normal member, and an empty line reads as missing data somebody
-              ought to go and fix.
-            */}
-            <span>{member.email ?? "No email — invited through the household"}</span>
-            {member.phone ? <span>{member.phone}</span> : null}
-            {member.relationship ? <span>{member.relationship}</span> : null}
+          /*
+            A description list, so each value says what it is.
+
+            These are three unlabelled lines of other people's contact
+            details: an address, a number, a relationship, in that order and
+            distinguishable only by looking at them. Read aloud they were
+            "ravi@example.test, plus one five five five oh one hundred,
+            Father" — a string of facts about a relative with no indication of
+            which fact is which, and a phone number read as a run of digits is
+            the hardest of the three to guess at. The labels are visually
+            hidden because a sighted host does not need them; the values are
+            unchanged.
+          */
+          <CardContent className="text-sm text-muted-foreground">
+            <dl className="flex flex-col gap-0.5">
+              {/*
+                "No email" rather than a blank: a member without an address is
+                a normal member, and an empty line reads as missing data
+                somebody ought to go and fix.
+              */}
+              <div>
+                <dt className="sr-only">Email</dt>
+                <dd>
+                  {member.email ?? "No email — invited through the household"}
+                </dd>
+              </div>
+              {member.phone ? (
+                <div>
+                  <dt className="sr-only">Phone</dt>
+                  <dd>{member.phone}</dd>
+                </div>
+              ) : null}
+              {member.relationship ? (
+                <div>
+                  <dt className="sr-only">Relationship</dt>
+                  <dd>{member.relationship}</dd>
+                </div>
+              ) : null}
+            </dl>
             {member.isActive ? null : (
               <span>
                 Kept because a response already names them. They are not
@@ -189,10 +264,16 @@ export default async function FamilyPage({
   if (!result.ok) {
     return (
       <Shell>
-        <Card className="py-5">
-          <CardHeader>
-            <CardTitle>Household not found</CardTitle>
-          </CardHeader>
+        {/*
+          An `h1`, where this was a `CardTitle` — which renders an `h3`. A host
+          who follows a stale link lands on this page, and the page had no
+          level-one heading at all: nothing announcing what it is, and nothing
+          for a screen-reader user jumping by heading level to land on. The
+          automated audit did not catch it either, which is its own finding —
+          see `tests/helpers/axe.ts`.
+        */}
+        <h1 className="text-2xl font-semibold">Household not found</h1>
+        <Card className="mt-6 py-5">
           <CardContent className="text-sm text-muted-foreground">
             <p>
               Either this household does not exist, or it is not one of yours.
@@ -262,7 +343,11 @@ export default async function FamilyPage({
         the app is broken.
       */}
       {retired ? (
-        <Notice tone="warning" title={`${retired.name} has been retired, not deleted`}>
+        <Notice
+          takeFocus
+          tone="warning"
+          title={`${retired.name} has been retired, not deleted`}
+        >
           A response to one of your events already names {retired.name}, so the
           record has been kept — deleting them would change what that household
           told you at the time. They no longer count toward this household and
@@ -270,17 +355,24 @@ export default async function FamilyPage({
         </Notice>
       ) : null}
       {one("removed") ? (
-        <Notice title="Member removed">
+        <Notice takeFocus title="Member removed">
           No response had named them, so nothing of theirs was kept.
         </Notice>
       ) : null}
-      {added ? <Notice>{added.name} was added to this household.</Notice> : null}
-      {savedMember ? <Notice>{savedMember.name}&apos;s details were saved.</Notice> : null}
-      {one("saved") === "name" ? <Notice>The household was renamed.</Notice> : null}
+      {added ? (
+        <Notice takeFocus>{added.name} was added to this household.</Notice>
+      ) : null}
+      {savedMember ? (
+        <Notice takeFocus>{savedMember.name}&apos;s details were saved.</Notice>
+      ) : null}
+      {one("saved") === "name" ? (
+        <Notice takeFocus>The household was renamed.</Notice>
+      ) : null}
 
       <Card className="mt-8 gap-4 py-5">
         <CardHeader>
-          <CardTitle>Household name</CardTitle>
+          {/* An `h2`: the only heading above it is the `h1`. See the list page. */}
+          <h2 className="text-lg font-semibold">Household name</h2>
         </CardHeader>
         <CardContent className="flex flex-col gap-6">
           <form
@@ -308,7 +400,19 @@ export default async function FamilyPage({
             keeps it working with JavaScript off.
           */}
           {confirming ? (
-            <div className="flex flex-col gap-3 rounded-md border border-destructive bg-destructive/10 px-4 py-3">
+            <div
+              className="flex flex-col gap-3 rounded-md border border-destructive bg-destructive/10 px-4 py-3"
+              /*
+                Named as a group, so the two buttons inside it are not read as
+                a loose "Yes, delete this household" and "Keep it" floating on
+                a page that also offers Rename, Remove and Save. The red
+                border says "this is the dangerous one" to a sighted host; the
+                name says it to everybody else. The same shape the invitation
+                screen uses for its revoke confirmation.
+              */
+              role="group"
+              aria-label={`Confirm deleting ${family.name}`}
+            >
               <p className="text-sm">
                 Delete <strong>{family.name}</strong> and its{" "}
                 {family.memberCount === 1
@@ -362,7 +466,8 @@ export default async function FamilyPage({
 
       <Card className="mt-6 gap-4 py-5">
         <CardHeader>
-          <CardTitle>Add a member</CardTitle>
+          {/* An `h2`, as a sibling of "Members" and "Invited to" above it. */}
+          <h2 className="text-lg font-semibold">Add a member</h2>
         </CardHeader>
         <CardContent>
           <form action={addMemberAction} className="flex flex-col gap-4">

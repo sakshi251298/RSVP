@@ -8,7 +8,6 @@ import {
 import { getEvent } from "@/services/events";
 import { listInvitations } from "@/services/invitations";
 import { outbox } from "../setup";
-import { auditMarkup, describeViolations } from "../helpers/axe";
 import {
   createUser,
   createFamily,
@@ -352,94 +351,14 @@ describe("revoking an invitation", () => {
   });
 });
 
-/**
- * The WCAG 2.2 AA audit for this screen, in the shape KAN-22 set: every state
- * of a page is a different document, so every state is audited separately. A
- * page that is clean while empty and broken once the confirmation appears is a
- * broken page — the confirmation is the state the host is in when a mistake
- * costs a household its links.
- *
- * What the audit can and cannot see is documented on `helpers/axe`: markup
- * yes, colour and focus no.
+/*
+ * The WCAG 2.2 AA audit for this screen used to live here. KAN-38 moved it to
+ * `tests/unit/a11y-audit.test.ts`, which is the file CI runs by name as "the
+ * accessibility check" — this one was not, so the screen was audited and the
+ * audit was not part of the check. It also gained the state that was missing:
+ * an event with no general link, where this page's heading outline turned out
+ * to skip a level.
  */
-describe("accessibility", () => {
-  async function clean(name: string, html: string): Promise<void> {
-    const violations = await auditMarkup(html);
-    expect(
-      violations.length,
-      violations.length === 0
-        ? ""
-        : `${name} has ${violations.length} WCAG 2.2 AA violation(s):\n${describeViolations(violations)}`,
-    ).toBe(0);
-  }
-
-  it("is clean with nobody invited yet", async () => {
-    const host = await createUser();
-    const event = await createEvent(host.id);
-    await createFamily(host.id, { name: "The Patels" });
-
-    await clean("the empty guest list", await render(event.id, { token: host.token }));
-  });
-
-  it("is clean with a household invited, a gap, and both links shown", async () => {
-    const host = await createUser({ email: "host@example.test" });
-    const event = await createEvent(host.id);
-    const patels = await createFamily(host.id, { name: "The Patels" });
-    await createFamilyMember(patels.id, { name: "Ravi", email: "ravi@example.test" });
-    await createFamilyMember(patels.id, { name: "Dev", email: null });
-
-    jar.token = host.token;
-    await redirectOf(() =>
-      inviteFamiliesAction(form({ eventId: event.id, familyId: patels.id })),
-    );
-
-    await clean("the guest list", await render(event.id, { token: host.token }));
-  });
-
-  it("is clean while confirming a revoke, and once revoked", async () => {
-    const host = await createUser({ email: "host@example.test" });
-    const event = await createEvent(host.id);
-    const patels = await createFamily(host.id, { name: "The Patels" });
-    await createFamilyMember(patels.id, { name: "Ravi", email: "ravi@example.test" });
-
-    jar.token = host.token;
-    await redirectOf(() =>
-      inviteFamiliesAction(form({ eventId: event.id, familyId: patels.id })),
-    );
-    const guests = await listInvitations(event.id, host.id);
-    if (!guests.ok) throw new Error("expected the guest list");
-    const invitation = guests.value[0];
-
-    await clean(
-      "the revoke confirmation",
-      await render(event.id, { token: host.token }, { revoke: invitation.id }),
-    );
-
-    await as(host.token, () =>
-      redirectOf(() =>
-        revokeInvitationAction(
-          form({ eventId: event.id, invitationId: invitation.id }),
-        ),
-      ),
-    );
-
-    await clean(
-      "a revoked household",
-      await render(event.id, { token: host.token }, { revoked: "1" }),
-    );
-  });
-
-  it("is clean on a refusal", async () => {
-    const host = await createUser();
-    const event = await createEvent(host.id, { status: "CANCELLED" });
-    await createFamily(host.id, { name: "The Patels" });
-
-    await clean(
-      "the cancelled refusal",
-      await render(event.id, { token: host.token }, { error: "cancelled" }),
-    );
-  });
-});
 
 describe("inviting to a cancelled event", () => {
   it("is refused with the reason, and sends nothing", async () => {

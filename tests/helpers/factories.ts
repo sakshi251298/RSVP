@@ -175,7 +175,20 @@ export async function createInvitation(
 
 export async function createFamilyMember(
   familyId: string,
-  overrides: { name?: string; email?: string | null; relationship?: string } = {},
+  overrides: {
+    name?: string;
+    email?: string | null;
+    relationship?: string;
+    /** A number, for the household rows that show one. */
+    phone?: string | null;
+    /**
+     * Retired rather than deleted. `removeMember` sets this when an answer
+     * already names the member, and the household page renders that row
+     * differently — so the accessibility audit can reach that state without
+     * staging an event, an invitation and an answer to get there.
+     */
+    isActive?: boolean;
+  } = {},
 ) {
   const [member] = await getDb()
     .insert(familyMembers)
@@ -184,6 +197,8 @@ export async function createFamilyMember(
       name: overrides.name ?? `Member ${unique()}`,
       email: overrides.email === undefined ? `member-${unique()}@example.test` : overrides.email,
       relationship: overrides.relationship ?? null,
+      phone: overrides.phone ?? null,
+      isActive: overrides.isActive ?? true,
     })
     .returning();
   return member;
