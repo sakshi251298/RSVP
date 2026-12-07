@@ -24,7 +24,7 @@ Guests can RSVP without an account.
 | Role | What they do |
 |---|---|
 | **ADMIN** | Manage all users, assign/revoke roles, disable accounts, import/export users and events |
-| **MANAGER** | Elevated, explicitly scoped operational access to events (exact scope: open decision) |
+| **MANAGER** | A USER who can also read the account directory — every registered address — but who owns no household or event beyond their own |
 | **USER** | Create and host own events, manage own family, view own guest lists |
 | **GUEST** | Unauthenticated invitee — opens an invite link, submits/updates an RSVP. Not an account. |
 
@@ -155,7 +155,7 @@ Payments and ticketing · seating charts · public event discovery · SMS/WhatsA
 |---|---|---|
 | ~~1~~ | ~~Deployment target~~ | **Resolved: Next.js + TypeScript, PostgreSQL, cloud object storage, managed email.** The single-Node-service/SQLite option from the Prompts doc was not taken. Several design decisions now depend on PostgreSQL specifically — upsert-on-constraint, NULL distinctness (hence ad-hoc households), derived headcounts via aggregate queries — so revisiting this means revisiting those |
 | 2 | Who can register? | Open signup, admin invite only, or configurable |
-| 3 | What does MANAGER actually manage? | Org-wide vs. event-scoped |
+| ~~3~~ | ~~What does MANAGER actually manage?~~ | **Resolved: accounts, not events.** MANAGER is a USER plus `accounts:read` — they can see every account's email address, and touch no household or event they do not own. Implemented in `src/auth/permissions.ts` |
 | 4 | Family fan-out notification | **Partly resolved:** every member holding an email is messaged — the owner receives the response link, everyone else a view-only notification. Members without an email are skipped and reported to the host. **Still open:** per-member opt-out and consent tracking, deliberately deferred |
 | ~~5~~ | ~~Who speaks for the family?~~ | **Resolved: the account owner alone.** Other members are notified and can view, not answer. No conflicting edit is possible, so no arbitration rule is needed |
 | ~~6~~ | ~~Does party size include the primary invitee?~~ | **Resolved: yes, it includes them.** A household of four enters `4`. The form must say "including yourself" |
