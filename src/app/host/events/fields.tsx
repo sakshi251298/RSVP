@@ -19,13 +19,75 @@ import { cn } from "@/lib/utils";
  * `<input>` sitting side by side on one form are the same control to look at.
  * Tokens only, and no arbitrary values — see the rules at the top of
  * `src/app/globals.css`.
+ *
+ * The focus ring is `ring-ring`, at full strength. It was `ring-ring/40`,
+ * which is the diluted ring KAN-22 had already taken the alpha off in
+ * `ui/input.tsx` and `ui/select.tsx` and which this copy was missed by: at 40%
+ * it measures around 1.5:1 against the card, where SC 1.4.11 asks about 3:1 of
+ * a non-text indicator. A focus ring a keyboard user can lose track of is the
+ * one thing a keyboard-only host cannot work around.
  */
 const CONTROL =
   "flex min-h-11 w-full rounded-md border border-input bg-card px-3 py-2 " +
   "text-base text-foreground shadow-xs transition-colors " +
-  "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 outline-none " +
+  "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring outline-none " +
   "disabled:cursor-not-allowed disabled:opacity-50 " +
   "aria-invalid:border-destructive aria-invalid:ring-destructive/30";
+
+/**
+ * The id of the element holding one field's refusal.
+ *
+ * Deterministic from the field name, because the field and the sentence about
+ * it are rendered by two different components that never meet — the control
+ * needs to point at the words before the words exist.
+ */
+export function errorId(field: string): string {
+  return `${field}-error`;
+}
+
+/**
+ * What to put on a control so a screen reader says which box is wrong.
+ *
+ * `FieldError` used to render a bare `role="alert"`. The sentence was
+ * announced, but nothing tied it to a control: a host heard that something had
+ * been refused without learning which of eight boxes it was, which is SC 3.3.1
+ * unmet on a form where "that is too long" could mean four different fields.
+ *
+ * So the faulty control gets `aria-invalid` — which the `aria-invalid:` classes
+ * above were already waiting for, and which is what makes the box look wrong
+ * as well as read wrong — and an `aria-describedby` naming the refusal.
+ *
+ * The hint comes first in that list and the refusal second: what the field is
+ * for, then what is wrong with it. Keeping the hint is the point of building
+ * the list here rather than passing `aria-describedby` in at the call site,
+ * where it would have replaced the hint instead of joining it.
+ *
+ * `fieldAria` in `invite/[token]/rsvp-form.tsx` does the same job for the
+ * guest's form; this is that pattern, for a server-rendered form whose faulty
+ * field arrives in the query string.
+ */
+export function fieldAria(
+  /** The field's name, which is also its id on these forms. */
+  field: string,
+  /** The field the action refused, from `?error=`. */
+  on: string | null,
+  /** Whether this field renders a hint, whose id must stay in the list. */
+  options: { hint?: boolean } = {},
+): {
+  "aria-describedby"?: string;
+  "aria-invalid"?: true;
+} {
+  const broken = on === field;
+  const ids = [
+    options.hint === true ? `${field}-hint` : null,
+    broken ? errorId(field) : null,
+  ].filter((id): id is string => id !== null);
+
+  return {
+    ...(ids.length > 0 ? { "aria-describedby": ids.join(" ") } : {}),
+    ...(broken ? { "aria-invalid": true as const } : {}),
+  };
+}
 
 function Shell({
   id,
@@ -114,10 +176,22 @@ export function SelectField({
  * not hex, a deadline after the start — so the message is shown against that
  * box rather than in a banner at the top where the host has to work out which
  * of eight fields it means.
+ *
+ * `id` is what makes that true for a host who cannot see where the sentence
+ * is sitting: the control points its `aria-describedby` here (see
+ * `fieldAria`), so the box and the words about it are one thing rather than
+ * two. Rendering this without an `id` is the defect this argument fixes, which
+ * is why it is required rather than optional.
  */
-export function FieldError({ children }: { children: ReactNode }) {
+export function FieldError({
+  id,
+  children,
+}: {
+  id: string;
+  children: ReactNode;
+}) {
   return (
-    <p role="alert" className="text-xs font-medium text-destructive">
+    <p id={id} role="alert" className="text-xs font-medium text-destructive">
       {children}
     </p>
   );

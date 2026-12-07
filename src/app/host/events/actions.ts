@@ -7,6 +7,11 @@ import { isUuid } from "@/lib/http";
 import { parseThemeColor } from "@/lib/event-theme";
 import { isValidTimeZone } from "@/domain/timezone";
 import { zonedWallClockToInstant } from "@/domain/deadline";
+import {
+  descriptionText,
+  storedDescription,
+  type DescriptionFormat,
+} from "@/domain/rich-text";
 import { createEvent, updateEvent, type EventInput } from "@/services/events";
 
 /**
@@ -111,6 +116,31 @@ function readEvent(data: FormData): Read<EventInput> {
     return { ok: false, field: "location" };
   }
 
+  /**
+   * The description, sanitised before it is anywhere near the column.
+   *
+   * `descriptionFormat` is the form saying which box the host used: the editor
+   * sets `html`, and a form with no JavaScript — or one that lost the field —
+   * is `text`. A crafted post can claim `html` for anything, which buys it
+   * nothing: claiming `html` only means the value goes through the allow-list.
+   * The dangerous direction, a value claiming to be plain text and then
+   * rendered as HTML, does not exist — plain text is escaped on display.
+   *
+   * The limit is measured against the host's words rather than against the
+   * stored string, so a description is never refused for the tags the editor
+   * wrapped it in. 5000 is the limit the JSON API states for this column.
+   */
+  const format: DescriptionFormat =
+    data.get("descriptionFormat") === "html" ? "html" : "text";
+  const typedDescription = data.get("description");
+  const description = storedDescription(
+    typeof typedDescription === "string" ? typedDescription : null,
+    format,
+  );
+  if (descriptionText(description).length > 5000) {
+    return { ok: false, field: "description" };
+  }
+
   const size = optional(data.get("maxPartySize"));
   const maxPartySize =
     size === null
@@ -156,6 +186,7 @@ function readEvent(data: FormData): Read<EventInput> {
       endsAt: endsAt.value,
       rsvpDeadline: rsvpDeadline.value,
       location: where,
+      description,
       maxPartySize: maxPartySize === null ? null : maxPartySize.data,
       themeColor,
     },

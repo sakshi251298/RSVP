@@ -5,6 +5,7 @@ import { events, EVENT_STATUSES } from "@/db/schema";
 import { deriveToken, hashToken } from "@/lib/tokens";
 import { requireVerified } from "@/services/email-verification";
 import { requirePermission } from "@/services/authorization";
+import { storedDescriptionForColumn } from "@/domain/rich-text";
 
 /**
  * The event record — deliberately thin.
@@ -197,7 +198,11 @@ export async function createEvent(
       generalLinkTokenVersion: 1,
       generalLinkTokenHash: hashToken(generalLinkToken),
       title: input.title,
-      description: input.description ?? null,
+      // Sanitised here as well as in the host form's action, because this
+      // module is also what the JSON API writes through, and the column
+      // must never hold markup a guest's browser would run. See
+      // `domain/rich-text`.
+      description: storedDescriptionForColumn(input.description),
       location: input.location ?? null,
       startsAt: input.startsAt ?? null,
       endsAt: input.endsAt ?? null,
@@ -288,7 +293,8 @@ export async function updateEvent(
 
   const changes: Partial<typeof events.$inferInsert> = { updatedAt: new Date() };
   if (input.title !== undefined) changes.title = input.title;
-  if (input.description !== undefined) changes.description = input.description;
+  if (input.description !== undefined)
+    changes.description = storedDescriptionForColumn(input.description);
   if (input.location !== undefined) changes.location = input.location;
   if (input.startsAt !== undefined) changes.startsAt = input.startsAt;
   if (input.endsAt !== undefined) changes.endsAt = input.endsAt;
