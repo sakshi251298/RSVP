@@ -1,10 +1,23 @@
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { families, invitations, rsvpAttendees, rsvps } from "@/db/schema";
+import {
+  families,
+  familyMembers,
+  invitations,
+  rsvpAttendance,
+  rsvpAttendees,
+  rsvps,
+} from "@/db/schema";
 import { deriveToken } from "@/lib/tokens";
 import { hostedEvent, toEventView, type EventView } from "@/services/events";
-import { summarize, type DashboardSummary } from "@/domain/headcount";
-import type { RSVP_STATUSES } from "@/db/schema";
+import {
+  householdStatus,
+  peopleIn,
+  summarize,
+  type CountableResponse,
+  type DashboardSummary,
+} from "@/domain/headcount";
+import type { ANSWER_SHAPES, RSVP_STATUSES } from "@/db/schema";
 
 /**
  * What the host sees: one row per household, and the numbers they will read out
@@ -25,6 +38,23 @@ import type { RSVP_STATUSES } from "@/db/schema";
  */
 
 export type RsvpStatus = (typeof RSVP_STATUSES)[number];
+export type AnswerShape = (typeof ANSWER_SHAPES)[number];
+
+/**
+ * One named person's own answer, as the host reads it.
+ *
+ * This is what "the dashboard still shows one row per household" costs and
+ * buys: the row is still the household, and the people are inside it.
+ */
+export interface MemberAttendance {
+  memberId: string;
+  name: string;
+  /** True for the household's main member — the one who may answer for the rest. */
+  isPrimary: boolean;
+  status: RsvpStatus;
+  /** When this person's state was last written, by whoever wrote it. */
+  setAt: Date;
+}
 
 /** A household's answer as the host reads it. `null` means "has not answered". */
 export interface HouseholdRow {
@@ -33,9 +63,25 @@ export interface HouseholdRow {
   householdName: string;
   /** True for a household that arrived through the general link. */
   isAdHoc: boolean;
+  /**
+   * The household in one word. Derived from its members for a listed
+   * household — anybody coming makes it YES — and never a headcount.
+   */
   status: RsvpStatus | null;
-  /** People, including the person who answered. Null until they answer. */
+  /** Which shape this household's answer is, or null until it answers. */
+  answerShape: AnswerShape | null;
+  /**
+   * The number an unlisted guest typed. **Null for a listed household**, whose
+   * people are counted rather than declared — read `confirmed` instead.
+   */
   partySize: number | null;
+  /** Each named person's own answer, oldest member first. Empty for an unlisted guest. */
+  attendance: MemberAttendance[];
+  /** People from this household who said yes. The caterer's number for this row. */
+  confirmed: number;
+  /** People from this household who said maybe. Never folded into `confirmed`. */
+  tentative: number;
+  /** Who is coming or might: member names for a listed household, typed names for a guest. */
   attendeeNames: string[];
   message: string | null;
   /** When this household last changed its answer; null if it never has. */
@@ -44,6 +90,19 @@ export interface HouseholdRow {
   /** The household's own invitation link, for the host to re-send or copy. */
   invitationToken: string;
   invitationPath: string;
+}
+
+/**
+ * What the headcount arithmetic needs from one row, and nothing else.
+ *
+ * The summary is computed from the same rows the host is looking at — see the
+ * rule at the top of this module — so this is a projection, never a second
+ * query.
+ */
+export function countable(row: HouseholdRow): CountableResponse {
+  return row.answerShape === "PARTY_SIZE"
+    ? { shape: "PARTY_SIZE", status: row.status, partySize: row.partySize }
+    : { shape: "PER_MEMBER", attendance: row.attendance.map((a) => a.status) };
 }
 
 export async function householdRows(eventId: string): Promise<HouseholdRow[]> {
@@ -90,16 +149,87 @@ export async function householdRows(eventId: string): Promise<HouseholdRow[]> {
     namesByRsvp.set(attendee.rsvpId, list);
   }
 
+  /**
+   * The per-person answers, read in the same request as the rows they belong
+   * to. Oldest member first — the same order the household page lists them in,
+   * so the host reads one household the same way everywhere.
+   */
+  const attendance = rsvpIds.length
+    ? await db
+        .select({
+          rsvpId: rsvpAttendance.rsvpId,
+          memberId: rsvpAttendance.familyMemberId,
+          name: familyMembers.name,
+          isPrimary: familyMembers.isPrimary,
+          status: rsvpAttendance.status,
+          setAt: rsvpAttendance.setAt,
+          createdAt: familyMembers.createdAt,
+        })
+        .from(rsvpAttendance)
+        .innerJoin(
+          familyMembers,
+          eq(familyMembers.id, rsvpAttendance.familyMemberId),
+        )
+        .where(inArray(rsvpAttendance.rsvpId, rsvpIds))
+        .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id))
+    : [];
+
+  const attendanceByRsvp = new Map<string, MemberAttendance[]>();
+  for (const row of attendance) {
+    const list = attendanceByRsvp.get(row.rsvpId) ?? [];
+    list.push({
+      memberId: row.memberId,
+      name: row.name,
+      isPrimary: row.isPrimary,
+      status: row.status as RsvpStatus,
+      setAt: row.setAt,
+    });
+    attendanceByRsvp.set(row.rsvpId, list);
+  }
+
   return rows.map(({ invitation, family, rsvp }) => {
     const token = deriveToken("invitation", invitation.id, invitation.tokenVersion);
+    const shape = rsvp ? (rsvp.answerShape as AnswerShape) : null;
+    const perMember = rsvp ? (attendanceByRsvp.get(rsvp.id) ?? []) : [];
+
+    /**
+     * A listed household's figures come from its members; an unlisted guest's
+     * from the number they typed. Both go through `domain/headcount`, so the
+     * row and the summary cannot disagree about one household.
+     */
+    const counted: CountableResponse =
+      shape === "PARTY_SIZE"
+        ? {
+            shape: "PARTY_SIZE",
+            status: rsvp ? (rsvp.status as RsvpStatus) : null,
+            partySize: rsvp ? rsvp.partySize : null,
+          }
+        : { shape: "PER_MEMBER", attendance: perMember.map((a) => a.status) };
+    const people = peopleIn(counted);
+
     return {
       invitationId: invitation.id,
       familyId: family.id,
       householdName: family.name,
       isAdHoc: family.isAdHoc,
-      status: rsvp ? (rsvp.status as RsvpStatus) : null,
-      partySize: rsvp ? rsvp.partySize : null,
-      attendeeNames: rsvp ? (namesByRsvp.get(rsvp.id) ?? []) : [],
+      // Derived for a listed household, which has no status of its own: an
+      // unanswered household reads `null` whether the row exists or not.
+      status: rsvp ? householdStatus(counted) : null,
+      answerShape: shape,
+      // Never the stored column for a listed household: it is NULL there, and
+      // a reader that trusted it would quietly report nobody coming.
+      partySize: shape === "PARTY_SIZE" && rsvp ? rsvp.partySize : null,
+      attendance: perMember,
+      confirmed: people.confirmed,
+      tentative: people.tentative,
+      attendeeNames:
+        shape === "PARTY_SIZE"
+          ? rsvp
+            ? (namesByRsvp.get(rsvp.id) ?? [])
+            : []
+          : perMember
+              .filter((a) => a.status !== "NO")
+              .map((a) => a.name),
       message: rsvp ? rsvp.message : null,
       respondedAt: rsvp ? rsvp.updatedAt : null,
       invitedAt: invitation.createdAt,
@@ -136,6 +266,9 @@ function matches(row: HouseholdRow, needle: string): boolean {
   const haystack = [
     row.householdName,
     ...row.attendeeNames,
+    // Every named person, not only the ones coming: a host searching for the
+    // cousin who declined should still find the household they are in.
+    ...row.attendance.map((a) => a.name),
     row.message ?? "",
   ]
     .join("\n")
@@ -187,10 +320,17 @@ function csvField(value: string): string {
 }
 
 export function householdsCsv(rows: HouseholdRow[]): string {
+  /**
+   * "Party size" was one column because a household had one number. It no
+   * longer does: a household can be two people coming and one unsure, and
+   * either figure printed alone is a wrong number in a caterer's hand. So the
+   * two are two columns, named for what they are.
+   */
   const header = [
     "Household",
     "Status",
-    "Party size",
+    "Coming",
+    "Maybe",
     "Guests",
     "Message",
     "Last updated",
@@ -202,7 +342,8 @@ export function householdsCsv(rows: HouseholdRow[]): string {
       // A household that has not answered says so in words, rather than
       // leaving a blank cell the reader has to interpret.
       row.status ?? "PENDING",
-      row.partySize === null ? "" : String(row.partySize),
+      row.status === null ? "" : String(row.confirmed),
+      row.status === null ? "" : String(row.tentative),
       row.attendeeNames.join(", "),
       row.message ?? "",
       row.respondedAt ? row.respondedAt.toISOString() : "",
@@ -232,7 +373,7 @@ export async function eventDashboard(
       households: shown,
       // Derived here, from the rows this request just read. The summary and the
       // list cannot disagree, because they are the same data counted once.
-      summary: summarize(all),
+      summary: summarize(all.map(countable)),
       filter: {
         query: filter.query?.trim() || null,
         statuses: filter.statuses ?? null,
