@@ -244,10 +244,15 @@ async function invitedHousehold(
     ...overrides,
   });
   const family = await createFamily(guest.id, { name: "The Patels" });
-  await createFamilyMember(family.id, { name: "Asha" });
-  await createFamilyMember(family.id, { name: "Ravi" });
-  const { token, responseToken } = await createInvitation(event.id, family.id);
-  return { host, event, family, token, responseToken };
+  const asha = await createFamilyMember(family.id, { name: "Asha" });
+  const ravi = await createFamilyMember(family.id, { name: "Ravi" });
+  const { token, responseToken, linkFor } = await createInvitation(
+    event.id,
+    family.id,
+  );
+  // Asha is the main member, so her form asks about the whole household;
+  // Ravi's asks about himself alone, and both are audited below.
+  return { host, event, family, asha, ravi, token, responseToken, linkFor };
 }
 
 describe("the public invitation page meets WCAG 2.2 AA (automated)", () => {
@@ -339,11 +344,24 @@ describe("the public invitation page meets WCAG 2.2 AA (automated)", () => {
 });
 
 describe("the host dashboard meets WCAG 2.2 AA (automated)", () => {
-  async function household(eventId: string, name: string) {
+  async function household(
+    eventId: string,
+    name: string,
+    memberNames: string[] = [`${name} (one)`],
+  ) {
     const owner = await createUser();
     const family = await createFamily(owner.id, { name });
-    return createInvitation(eventId, family.id);
+    const members = [];
+    for (const memberName of memberNames) {
+      members.push(await createFamilyMember(family.id, { name: memberName }));
+    }
+    return { members, ...(await createInvitation(eventId, family.id)) };
   }
+
+  const allSay = (
+    members: { id: string }[],
+    status: "YES" | "NO" | "MAYBE",
+  ) => ({ attendance: members.map((m) => ({ memberId: m.id, status })) });
 
   async function respond(token: string, body: Record<string, unknown>) {
     const result = await callJson(SUBMIT, {
@@ -360,19 +378,26 @@ describe("the host dashboard meets WCAG 2.2 AA (automated)", () => {
     const host = await createUser();
     const event = await createEvent(host.id, { title: "Diwali at the Patels" });
 
-    const patels = await household(event.id, "The Patels");
-    const okonkwos = await household(event.id, "The Okonkwos");
-    const lindqvists = await household(event.id, "The Lindqvists");
+    const patels = await household(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+      "Mira",
+      "Dev",
+    ]);
+    const okonkwos = await household(event.id, "The Okonkwos", ["Ada"]);
+    const lindqvists = await household(event.id, "The Lindqvists", [
+      "Elsa",
+      "Astrid",
+      "Nils",
+    ]);
     await household(event.id, "The Novaks");
 
     await respond(patels.responseToken, {
-      status: "YES",
-      partySize: 4,
-      attendeeNames: ["Asha", "Ravi", "Mira", "Dev"],
+      ...allSay(patels.members, "YES"),
       message: "Bringing dessert.",
     });
-    await respond(okonkwos.responseToken, { status: "NO", partySize: 0 });
-    await respond(lindqvists.responseToken, { status: "MAYBE", partySize: 3 });
+    await respond(okonkwos.responseToken, allSay(okonkwos.members, "NO"));
+    await respond(lindqvists.responseToken, allSay(lindqvists.members, "MAYBE"));
 
     return { host, event };
   }
@@ -936,8 +961,31 @@ describe("the account directory meets WCAG 2.2 AA (automated)", () => {
  * association without breaking any rule axe knows.
  */
 describe("what the accessibility pass actually fixed", () => {
+  /**
+   * The event's general link, which is the one form that still asks a guest to
+   * type a number and a list of names — a listed household's people are known,
+   * so it is asked about them one at a time instead. The party-size assertions
+   * below moved here with the field.
+   */
+  async function generalLink(
+    overrides: Parameters<typeof createEvent>[1] = {},
+  ) {
+    const host = await createUser();
+    const event = await createEvent(host.id, {
+      title: "Street party",
+      maxPartySize: 8,
+      ...overrides,
+    });
+    const { deriveToken } = await import("@/lib/tokens");
+    return deriveToken(
+      "event-general",
+      event.id,
+      event.generalLinkTokenVersion,
+    );
+  }
+
   it("attaches the help text to its field rather than leaving it adjacent", async () => {
-    const html = await invite((await invitedHousehold()).responseToken);
+    const html = await invite(await generalLink());
 
     // "Including yourself" is the sentence the whole party-size rule rests on.
     expect(html).toMatch(/id="partySize-help"/);
@@ -947,9 +995,25 @@ describe("what the accessibility pass actually fixed", () => {
     expect(html).toMatch(/id="message-help"/);
   });
 
+  it("attaches each person's help text to that person's own answer", async () => {
+    const { asha, ravi, responseToken } = await invitedHousehold();
+    const html = await invite(responseToken);
+
+    // One group per person, each describing itself with its own sentence. A
+    // single shared help text would read "Choose one" under four names and
+    // tell a screen-reader user nothing about which person they are answering
+    // for.
+    for (const member of [asha, ravi]) {
+      expect(html).toContain(`id="status-help-${member.id}"`);
+      expect(html).toContain(
+        `aria-describedby="status-help-${member.id}"`,
+      );
+    }
+    expect(html).toMatch(/id="message-help"/);
+  });
+
   it("marks the field a refusal is about, and points it at the words", async () => {
-    const { responseToken } = await invitedHousehold();
-    const html = await invite(responseToken, {
+    const html = await invite(await generalLink(), {
       error: "PARTY_SIZE_ABOVE_MAXIMUM",
     });
 
@@ -967,6 +1031,10 @@ describe("what the accessibility pass actually fixed", () => {
   it("does not blame a field for a refusal that is not about one", async () => {
     const { responseToken } = await invitedHousehold();
     const html = await invite(responseToken, { error: "RATE_LIMITED" });
+    // Nor on the form that does have the fields a refusal can be about.
+    expect(
+      await invite(await generalLink(), { error: "RATE_LIMITED" }),
+    ).not.toContain('aria-invalid="true"');
 
     expect(html).toContain('role="alert"');
     expect(html).not.toContain('aria-invalid="true"');
@@ -1003,7 +1071,7 @@ describe("what the accessibility pass actually fixed", () => {
   });
 
   it("names the answer rows and the two real groups, and groups nothing else", async () => {
-    const html = await invite((await invitedHousehold()).responseToken);
+    const html = await invite(await generalLink());
 
     // Two legends: the answer, and who is coming. Not one per single field —
     // a fieldset with no legend is a group with no name.
@@ -1012,9 +1080,36 @@ describe("what the accessibility pass actually fixed", () => {
     expect(legends).toHaveLength(2);
     expect(fieldsets).toHaveLength(2);
 
-    // Every positional name row says which person it is.
+    /*
+      Every positional name row says which person it is. A general-link guest
+      starts with one row and adds more as they raise the number, so one row is
+      what renders here — the name is positional, which is the only thing it can
+      be when nobody has listed these people.
+    */
     expect(html).toContain('aria-label="Name of person 1"');
-    expect(html).toContain('aria-label="Name of person 2"');
+    expect(html).not.toContain('aria-label="Name of person"');
+  });
+
+  /**
+   * The listed household's form is a column of identical radio dials, so the
+   * only thing that makes it readable aloud is the legend on each group being
+   * the person's name: "Aarav Patel, Coming, Not coming, Maybe".
+   */
+  it("names each person's group with that person's name, and groups nothing else", async () => {
+    const html = await invite((await invitedHousehold()).responseToken);
+
+    // One group per person asked about, plus none for the single fields.
+    const legends = html.match(/<legend/g) ?? [];
+    const fieldsets = html.match(/<fieldset/g) ?? [];
+    expect(legends).toHaveLength(2);
+    expect(fieldsets).toHaveLength(2);
+
+    // The holder's own row says so, because answering for yourself and
+    // answering for a relative are different acts.
+    expect(html).toContain("Asha (you)");
+    expect(html).toContain("Ravi");
+    // And no party-size field anywhere: a control the server would refuse.
+    expect(html).not.toMatch(/id="partySize"/);
   });
 
   it("gives each household's copy button a name of its own", async () => {
@@ -1218,9 +1313,17 @@ describe("what the accessibility pass fixed on the remaining pages", () => {
 
     expect(html).toContain('aria-label="Re-send invitation to The Patels"');
     expect(html).toContain('<span class="sr-only">emailed at </span>');
-    // KAN-22's copy buttons, still named, on this page's two link kinds.
+    /*
+      KAN-22's copy buttons, still named. There is one response link per person
+      now, so its accessible name has to say whose as well as which household's
+      — "Copy response link" alone would be a column of identical entries in a
+      screen reader's button list, which is the mix-up this screen exists to
+      prevent (SC 2.4.6).
+    */
     expect(html).toContain('aria-label="Copy view link for The Patels"');
-    expect(html).toContain('aria-label="Copy response link for The Patels"');
+    expect(html).toContain(
+      'aria-label="Copy response link for Ravi in The Patels"',
+    );
   });
 
   it("names the invite-again button on a household that was revoked", async () => {

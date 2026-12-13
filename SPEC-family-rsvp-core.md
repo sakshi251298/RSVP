@@ -25,9 +25,9 @@ Make the **household the unit of invitation and response.**
 A registered user builds their family once — name, email, phone, relationship per member — and that family record is reusable across every event. When a family is invited:
 
 - **Everyone hears about it.** All members with an email on file receive the invitation, not just whoever the host happened to have an address for.
-- **The family answers once.** One RSVP per family per event, enforced by a database uniqueness constraint rather than by hopeful application logic.
+- **The family answers once.** One RSVP per family per event, enforced by a database uniqueness constraint rather than by hopeful application logic. The household's row is the **envelope**; within it each person has their own answer, and the main member may fill in all of them at once.
 - **Returning updates, never duplicates.** A guest who comes back through their link edits the response that already exists. There is no path that produces a second row.
-- **The headcount is live and derived.** Confirmed attendance is computed from the current set of YES responses at read time, so a YES→NO change is reflected the moment it happens.
+- **The headcount is live and derived.** Confirmed attendance is computed at read time from the current set of YES answers — people, one per person — so a YES→NO change is reflected the moment it happens, whether it is a whole household's or one child's.
 
 Guests never create an account. The host sees one row per household and a number they can actually give the caterer.
 
@@ -116,9 +116,11 @@ Guests never create an account. The host sees one row per household and a number
 ### Entity boundaries
 
 - **`Family` is independent of `Event`.** It is owned by a `User` and referenced by invitations. A family invited to ten events is one row, not ten. This is the decision that makes reuse and privacy work; collapsing family into the invitation would reintroduce duplicate households.
-- **`FamilyMember`** belongs to a family and carries name, optional email, optional phone, relationship, and an active flag. Members are deactivated, not deleted, once referenced by an RSVP.
+- **`FamilyMember`** belongs to a family and carries name, optional email, optional phone, relationship, an active flag, and `is_primary` — the household's **main member**, exactly one per household, enforced by a partial unique index. Members are deactivated, not deleted, once referenced by an answer.
 - **`Invitation`** joins an event to a household and holds the delivery record. It is created when a host invites a known family, *or* lazily when a guest arrives through the general link and submits.
-- **`RSVP`** belongs to an invitation and holds status, party size, message, and timestamps. **`RSVPAttendee`** holds the individual names.
+- **`RSVP`** is the household's **envelope**: it belongs to an invitation and holds the household's message, timestamps, an `answer_shape`, and a status derived from the people inside it. `answer_shape` is `PER_MEMBER` for a listed household and `PARTY_SIZE` for an unlisted guest — a column rather than an inference from which fields are null.
+- **`RSVPAttendance`** is one person's own answer: `UNIQUE(event_id, family_member_id)`, YES/NO/MAYBE, with no row meaning "has not answered". This is the household's headcount for a listed household; `party_size` is authoritative only for `PARTY_SIZE`.
+- **`RSVPAttendee`** holds the individual names an **unlisted guest** types, and the historical record of answers given before attendance was per person.
 - **`RSVPToken`** is the edit credential, separate from the invitation link, independently revocable and rotatable.
 
 ### The uniqueness rule
@@ -134,9 +136,9 @@ Submission is an **upsert against that constraint**, not a read-then-write. A re
 Two distinct credentials, deliberately not the same thing:
 
 - The **invitation link** admits the bearer to *view* the event. Every member of an invited household holds it.
-- The **RSVP response token** authorizes *submitting and modifying one specific household's response*. It is issued to the household's **owner alone** and delivered only to them — not to every member who received the invitation.
+- An **RSVP response token** authorizes *submitting and modifying attendance*. There is **one per member**, issued to each person in the invited household and delivered only to them. How far it reaches is resolved from `is_primary` at lookup rather than from a second kind of token: the main member's may set everybody's attendance, and everybody else's may set only their own. The household's **owner holds none** — when a host builds households for their guests, the owner is the host.
 
-The public link therefore never grants edit rights over someone else's answer, and neither does membership of the household. Tokens are opaque and high-entropy, expose no internal identifier or personal data, and are revocable and rotatable. Invitation pages set a restrictive `Referrer-Policy` so tokens do not leak to third parties via the referrer header.
+The public link therefore never grants edit rights over someone else's answer, and neither does membership of the household: it grants exactly one person's own answer. Tokens are opaque and high-entropy, expose no internal identifier or personal data, and are revocable and rotatable. Invitation pages set a restrictive `Referrer-Policy` so tokens do not leak to third parties via the referrer header.
 
 ### Headcount is derived, never stored
 
@@ -150,13 +152,13 @@ Response counts (households) and attendee counts (people) are returned as **sepa
 
 Inviting a family enqueues one message per member holding an email, each carrying the **same household invitation link**. Members without an email are skipped and reported back to the host rather than silently dropped.
 
-**The household's answer belongs to its owner.** Every member is notified and can open the link and read the invitation, but only the family's owning account may submit or change the response. Other members see the event and, once an answer exists, what it is — they cannot alter it.
+**Each person's answer belongs to them.** Every member is notified, can read the invitation, and can set their own attendance. The household's **main member** may additionally accept or decline for everybody in one submission — the common case of a parent answering for the family — and the host may set nobody's.
 
-In practice this means the fan-out sends two kinds of message from one invitation: the **owner** receives the response link, and **other members** receive a notification carrying the view-only invitation link. Both still say the same thing about the event; they differ in what the recipient can do.
+In practice the fan-out sends one message per member from one invitation, each carrying that member's **own** response credential. The messages differ in how far the link reaches, not in whether there is one.
 
-This removes the last-write-wins conflict entirely. There is one party who can answer, so two members cannot overwrite each other, and no timestamp arbitration is needed.
+Last-write-wins is therefore **per person**: a later submission for Astrid replaces Astrid's answer and touches nobody else's. There is no arbitration between members because there is nothing for them to contend over. Two members submitting simultaneously queue on the envelope's row lock, and the household's derived status is recomputed from the whole set by whichever transaction commits second.
 
-An **ad-hoc household** created from the general link has no registered owner. There, the person who submits *is* the owner by construction and holds the response credential; the rule is unchanged, only its subject is.
+An **ad-hoc household** created from the general link lists nobody, so there is nobody to hold a per-member credential. It answers with a typed party size, holds one household-level credential, and that difference is recorded in `answer_shape` rather than implied by a null.
 
 Per-member opt-out is **deferred** — see Further Notes.
 
@@ -164,9 +166,11 @@ Per-member opt-out is **deferred** — see Further Notes.
 
 Enforced server-side on submission and on every update:
 
-- Party size ≤ the event's configured maximum.
+- At least one person's attendance stated, for a `PER_MEMBER` answer; a member named must be an active member of that household.
+- Party size, attendee names and the rules below apply to a **`PARTY_SIZE`** answer only, and are **refused** rather than ignored on a per-member one: a household of six with a party size of four names nobody, and dropping the number silently would show a guest who typed `4` a headcount of 1.
+- Party size ≤ the event's configured maximum. This governs the general link alone — the one number in the product a guest types that nobody has checked. A host who built a listed household has already decided its size, and refusing its main member "at most N people per household" asks them to leave a child at home, which they cannot do from the form.
 - Party size ≥ 1 for YES; 0 for NO; optional for MAYBE.
-- **Party size counts the person responding.** A household of four enters `4`. The form states "including yourself" explicitly.
+- **Party size counts the person responding.** An unlisted guest of four enters `4`. The form states "including yourself" explicitly, and says it only where the number is asked for.
 - Attendee names consistent with party size.
 - Current time before the RSVP deadline, evaluated in the **event's** time zone.
 - Event is published and not cancelled.
@@ -215,7 +219,7 @@ This is the highest seam available and the only one this feature needs. It is ch
 
 **Invitation** — fan-out produces one message per member with an email and reports those skipped; all messages carry the same household link; revocation makes the link stop working; a cancelled event refuses invitations.
 
-**RSVP submission** — each of YES, NO and MAYBE; party size at, below and above the limit; attendee names consistent and inconsistent with party size; submission before, exactly at, and after the deadline, evaluated in the event's time zone, not the server's.
+**RSVP submission** — each of YES, NO and MAYBE, per person and for a whole household; a non-main member refused for naming anybody but themselves, and told the same thing whether or not that id exists, so the refusal cannot probe other households; last-write-wins proved per person with two members answering in turn; party size at, below and above the limit on the general link, and refused outright on a per-member answer; attendee names consistent and inconsistent with party size; submission before, exactly at, and after the deadline, evaluated in the event's time zone, not the server's.
 
 **The duplicate rule** — the central case. Submit, then submit again through the same link: exactly one response exists and it holds the second set of values. Then the concurrency case: two simultaneous submissions for one household resolve to a single row. A test suite for this feature that does not include the concurrent case has not tested the feature.
 
@@ -248,7 +252,7 @@ None — this is a greenfield repository. This feature therefore **establishes**
 **Four open questions that affect this scope:**
 
 1. ~~Does party size include the primary invitee?~~ **Resolved: party size includes the person responding.** A household of four answering YES enters `4`, not `3`. The form must say so in words — "including yourself" — rather than leaving it to inference, because guests will otherwise assume whichever reading the wording suggests and the error is invisible until the catering is short. This is why YES requires a party size of at least 1: the respondent alone is a party of one.
-2. ~~Can any family member edit the household's response, or only the account owner?~~ **Resolved: the owner alone.** The response token goes to the owner; other members are notified with a view-only link. One consequence is worth watching in testing: if the owner is the member *least* likely to check email, households will under-respond, and the host has no way to prompt anyone else. If that shows up, the fix is a delegate flag on a member rather than a return to last-write-wins.
+2. ~~Can any family member edit the household's response, or only the account owner?~~ ~~**Resolved: the owner alone.**~~ **Re-resolved (KAN-44): attendance is per person.** The owner-alone rule did not survive contact with the product. `families.owner_id` is the host whenever a host builds households for their guests, so the one credential went to the person throwing the party and the guests could not answer their own invitation — which is the defect this reversal fixes, not a refinement of it. Each member now holds a credential for their own attendance; the household's main member may answer for everybody; the host holds none. The consequence flagged here — that routing the answer through one person makes a household under-respond when that person does not check email — is removed rather than mitigated.
 3. **Should members be able to opt out of invitation emails?** Deferred, but it affects the `FamilyMember` schema. Adding a nullable preference column now costs nothing and avoids a migration over live data later.
 4. **Event deletion — hard or soft?** A hard delete cascades into invitations and RSVPs and destroys the audit trail. Soft delete is recommended; the retention policy is not yet defined.
 

@@ -113,8 +113,12 @@ seated AS (
 ),
 filled AS (
   INSERT INTO "rsvp_attendance"
-    (event_id, family_member_id, rsvp_id, status, set_at, set_by_family_member_id)
-  SELECT s.event_id, s.member_id, s.rsvp_id, s.status, s.updated_at, NULL
+    (event_id, family_member_id, rsvp_id, status, set_at, set_by_family_member_id, created_at)
+  -- `created_at` takes the answer's own timestamp rather than the column
+  -- default. Letting it default to the migration's `now()` would put every
+  -- converted row's creation *after* the moment it was set, which is the one
+  -- thing the host reads as "when they answered".
+  SELECT s.event_id, s.member_id, s.rsvp_id, s.status, s.updated_at, NULL, s.updated_at
   FROM seated s
   WHERE s.seat <= s.take
   ON CONFLICT (event_id, family_member_id) DO NOTHING

@@ -237,7 +237,8 @@ describe("the two link kinds", () => {
     // "the response link" is no longer a thing a household has only one of.
     expect(html).toContain("Copy view link");
     expect(html).toContain("Copy view link for The Patels");
-    expect(html).toContain("Copy response link for Ravi");
+    expect(html).toContain("Copy response link");
+    expect(html).toContain('aria-label="Copy response link for Ravi in The Patels"');
   });
 
   it("issues genuinely different tokens, one credential per member", async () => {

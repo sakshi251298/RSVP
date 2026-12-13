@@ -122,8 +122,15 @@ export function ResponseLink({
           : "Send it to this person only: anyone who has it can answer in their name."
       }
       path={`/invite/${token}`}
-      copyLabel={`Copy response link for ${person}`}
-      forWhom={household}
+      /*
+        The visible words stay short and the accessible name carries whose link
+        it is: "Copy response link for Ravi in The Patels". `copyLabel` must be
+        a prefix of that name (SC 2.5.3), so the person goes in `forWhom`
+        rather than into both — "for Ravi for The Patels" is what putting them
+        in both produced, and a screen reader reads it exactly that way.
+      */
+      copyLabel="Copy response link"
+      forWhom={`${person} in ${household}`}
     />
   );
 }
