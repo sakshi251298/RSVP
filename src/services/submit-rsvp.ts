@@ -1,27 +1,48 @@
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { familyMembers, rsvpAttendees, rsvps } from "@/db/schema";
-import { validateRsvp } from "@/domain/rsvp-validation";
+import {
+  eventAcceptsAnswers,
+  validateMemberAttendance,
+  validateRsvp,
+} from "@/domain/rsvp-validation";
 import type { RsvpRejection } from "@/domain/rsvp-validation";
 import {
   createAdHocHousehold,
   resolvePublicToken,
 } from "@/services/public-invitation";
 import { resolveResponseToken } from "@/services/rsvp-response";
+import {
+  authorizeAttendance,
+  currentAttendance,
+  syncHouseholdStatus,
+  writeAttendance,
+  type MemberAnswer,
+  type WrittenAttendance,
+} from "@/services/attendance";
 import type { RSVP_STATUSES } from "@/db/schema";
 
 export type RsvpStatus = (typeof RSVP_STATUSES)[number];
 
 export interface SubmitRsvpInput {
   /**
-   * The credential the writer presented. Two of the three open this path: an
-   * event's **general link** (a first answer from a guest nobody listed) and a
-   * household's **response token** (the owner answering, or changing an answer
-   * already given). A household's **invitation link** is refused — it admits
-   * the bearer to read, never to write.
+   * The credential the writer presented. Two kinds open this path: an event's
+   * **general link** (a first answer from a guest nobody listed) and a
+   * **response credential** — a member's own since KAN-44, or an ad-hoc
+   * household's. A household's **invitation link** is refused: it admits the
+   * bearer to read, never to write.
    */
   token: string;
-  status: RsvpStatus;
+  /**
+   * Per-person answers. Only a member's credential may carry these, and only
+   * the household's main member may name anybody but themselves.
+   *
+   * Absent, a member's `status` is taken to be about **themselves** — the least
+   * power the credential carries, and the right default for a form with one
+   * radio group on it. Answering for the household is the explicit act.
+   */
+  attendance?: MemberAnswer[];
+  status?: RsvpStatus;
   partySize?: number | null;
   message?: string | null;
   attendeeNames?: string[];
@@ -37,13 +58,15 @@ export type SubmitRsvpResult =
   | {
       ok: true;
       rsvp: typeof rsvps.$inferSelect;
+      /** Free-text attendee names. An unlisted guest's list; empty for a listed household. */
       attendees: string[];
+      /** Every per-person answer now on file for the household. Empty for an unlisted guest. */
+      attendance: WrittenAttendance[];
       /**
-       * Returned only to a general-link guest, who is the owner of the ad-hoc
-       * household by construction and has no other way to reach their answer
-       * again. An invited household's response token belongs to its owner and
-       * is never handed out here — holding the view link is not holding the
-       * credential.
+       * Returned only to a general-link guest, who has just been given an
+       * ad-hoc household and has no other way to reach their answer again. An
+       * invited household's members each hold their own credential already,
+       * and none of them is ever handed out here.
        */
       responseToken: string | null;
     }
@@ -51,25 +74,44 @@ export type SubmitRsvpResult =
   /**
    * The caller presented a household's *view* link. Distinct from "not found"
    * on purpose: the link is real and the bearer may read with it — what they
-   * may not do is answer for the household. The owner holds that credential.
+   * may not do is answer. Their own response link can.
    */
   | { ok: false; reason: "VIEW_LINK_CANNOT_SUBMIT"; message: string }
-  | { ok: false; reason: RsvpRejection["code"]; message: string };
+  /** A member naming somebody else, who is not their household's main member. */
+  | { ok: false; reason: "CANNOT_ANSWER_FOR_OTHERS"; message: string }
+  | {
+      ok: false;
+      reason:
+        | RsvpRejection["code"]
+        | "STATUS_REQUIRED"
+        | "MEMBER_NOT_IN_HOUSEHOLD"
+        | "PARTY_SIZE_NOT_APPLICABLE"
+        | "ATTENDEE_NAMES_NOT_APPLICABLE"
+        | "ATTENDANCE_NOT_APPLICABLE";
+      message: string;
+    };
+
+const refuse = <R extends string>(reason: R, message: string) =>
+  ({ ok: false as const, reason, message });
 
 /**
- * The write path for a household's answer.
+ * The write path for an answer, in either of its two shapes.
  *
- * Two rules are load-bearing and should survive every later change to this file:
+ * Three rules are load-bearing and should survive every later change here:
  *
- * 1. ONE statement, `insert ... on conflict (event_id, family_id) do update`.
- *    Never select-then-insert. A read-then-write loses the race when two members
- *    of a household submit at the same moment, which is the duplicate the whole
+ * 1. ONE statement per table, `insert ... on conflict ... do update`. Never
+ *    select-then-insert. A read-then-write loses the race when two members of a
+ *    household submit at the same moment, which is the duplicate the whole
  *    product exists to prevent. The reviewable rule: no `select ... from rsvps`
  *    anywhere in this path.
- * 2. Attendees are rewritten wholesale inside the same transaction as the upsert,
- *    so a response is never visible with a half-replaced attendee list.
+ * 2. The household's envelope is upserted **first**, inside the transaction. It
+ *    is what the attendance rows hang off, and the row lock it takes is what
+ *    makes two simultaneous submissions queue instead of interleaving.
+ * 3. An unlisted guest's attendee names are rewritten wholesale inside that
+ *    same transaction, so a response is never visible with a half-replaced
+ *    list.
  *
- * Validation sits *around* the upsert, never inside it: every rule is decided
+ * Validation sits *around* the writes, never inside them: every rule is decided
  * before a single row is written, which is also why a refused answer leaves no
  * ad-hoc household behind. `now` is a parameter — nothing here reads a global
  * clock, so the deadline's boundary and DST cases are testable as arguments.
@@ -81,7 +123,7 @@ export async function submitRsvp(
   const db = getDb();
 
   /**
-   * Which credential is this? The response token is tried first, because it is
+   * Which credential is this? A response token is tried first, because it is
    * the only one that may change an existing answer; a general link falls
    * through to the view resolver, and a household's invitation link resolves
    * there too — and is then refused.
@@ -96,28 +138,210 @@ export async function submitRsvp(
       ok: false,
       reason: "VIEW_LINK_CANNOT_SUBMIT",
       message:
-        "This link shows the invitation but can't answer for your household. " +
-        "The person who set up your household was sent the link that can.",
+        "This link shows the invitation but can't answer. " +
+        "Everyone in your household was sent a link of their own that can.",
     };
   }
 
-  const names = (input.attendeeNames ?? []).map((n) => n.trim()).filter(Boolean);
+  // A member's credential answers per person; an unlisted guest's answers with
+  // a number. The two shapes share this function and nothing else.
+  if (resolved.kind === "RESPONSE" && resolved.holder.kind === "MEMBER") {
+    return submitAttendance(input, resolved, resolved.holder, now);
+  }
 
-  const validation = validateRsvp(
-    {
-      status: input.status,
-      partySize: input.partySize ?? null,
-      attendeeNames: names,
-    },
+  if (input.attendance !== undefined) {
+    return refuse(
+      "ATTENDANCE_NOT_APPLICABLE",
+      "This link belongs to a guest rather than to a household with named " +
+        "members, so it answers with a number of people rather than person by person.",
+    );
+  }
+  return submitPartySize(input, resolved, now);
+}
+
+type ResolvedResponse = Awaited<ReturnType<typeof resolveResponseToken>>;
+type ResolvedMember = NonNullable<ResolvedResponse> & { kind: "RESPONSE" };
+type MemberHolder = Extract<ResolvedMember["holder"], { kind: "MEMBER" }>;
+
+/**
+ * A listed household's answer: one state per person.
+ *
+ * The party size and the free-text names are **refused** rather than ignored.
+ * This household's people are known, so a number attached to its answer either
+ * agrees with the members — in which case it says nothing — or disagrees with
+ * them, in which case silently dropping it would mean a guest who typed 4
+ * seeing a headcount of 1 and no explanation. There is also no answer to
+ * "which four": a household of six and a party size of four names nobody.
+ */
+async function submitAttendance(
+  input: SubmitRsvpInput,
+  resolved: ResolvedMember,
+  holder: MemberHolder,
+  now: Date,
+): Promise<SubmitRsvpResult> {
+  const db = getDb();
+
+  /**
+   * Whether the event takes answers at all, before anything about the shape of
+   * this one. A guest whose event was cancelled an hour ago should be told
+   * that, not corrected on which fields their form sent: the cancellation is
+   * the fact they need, and it is true whatever the body looked like.
+   */
+  const gate = eventAcceptsAnswers(resolved.event, now);
+  if (gate) return refuse(gate.code, gate.message);
+
+  if (input.partySize !== undefined && input.partySize !== null) {
+    return refuse(
+      "PARTY_SIZE_NOT_APPLICABLE",
+      "Your household's people are named, so say who is coming rather than how many.",
+    );
+  }
+  if (input.attendeeNames !== undefined && input.attendeeNames.length > 0) {
+    return refuse(
+      "ATTENDEE_NAMES_NOT_APPLICABLE",
+      "Your household's people are already named. Answer for each of them instead of typing names.",
+    );
+  }
+
+  /**
+   * No explicit list means the holder is answering about themselves. It is the
+   * least the credential allows, so it is what a bare status means for
+   * everybody — the main member included, who has to say so to answer for the
+   * rest.
+   */
+  const stated: MemberAnswer[] | undefined =
+    input.attendance ??
+    (input.status
+      ? [{ memberId: holder.memberId, status: input.status }]
+      : undefined);
+
+  if (!stated) {
+    return refuse(
+      "STATUS_REQUIRED",
+      "Say whether you're coming.",
+    );
+  }
+
+  const validation = validateMemberAttendance(
+    { attendance: stated },
     resolved.event,
     now,
   );
   if (!validation.ok) {
+    return refuse(validation.rejection.code, validation.rejection.message);
+  }
+
+  const authorized = await authorizeAttendance(
+    db,
+    holder,
+    resolved.familyId,
+    stated,
+  );
+  if (!authorized.ok) {
+    return authorized.reason === "CANNOT_ANSWER_FOR_OTHERS"
+      ? refuse(
+          "CANNOT_ANSWER_FOR_OTHERS",
+          "You can answer for yourself. Only the first person in your household " +
+            "can answer for everybody — everyone else has a link of their own.",
+        )
+      : refuse(
+          "MEMBER_NOT_IN_HOUSEHOLD",
+          "That person is not in your household.",
+        );
+  }
+
+  const invitation = resolved.invitation;
+  const message = input.message?.trim() || null;
+
+  return db.transaction(async (tx) => {
+    /**
+     * The envelope first. It carries the household's message and the
+     * invitation it arrived on; its people are in `rsvp_attendance`. The
+     * status written here is provisional — it is recomputed from the whole set
+     * below, once this submission's rows are in — because a submission about
+     * one member says nothing about the household on its own.
+     */
+    const [rsvp] = await tx
+      .insert(rsvps)
+      .values({
+        eventId: invitation.eventId,
+        familyId: invitation.familyId,
+        invitationId: invitation.id,
+        status: "NO",
+        answerShape: "PER_MEMBER",
+        // Never authoritative for a listed household, and nulled on the way in
+        // so a migrated row's old number cannot be read as current.
+        partySize: null,
+        message,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [rsvps.eventId, rsvps.familyId],
+        set: {
+          invitationId: invitation.id,
+          answerShape: "PER_MEMBER",
+          partySize: null,
+          // Only when the writer sent one. The message belongs to the
+          // household, so one member answering for themselves must not wipe
+          // what another wrote to the host.
+          ...(input.message === undefined ? {} : { message }),
+          updatedAt: now,
+        },
+      })
+      .returning();
+
+    const attendance = await writeAttendance(tx, {
+      rsvpId: rsvp.id,
+      eventId: invitation.eventId,
+      writerId: holder.memberId,
+      answers: authorized.answers,
+      now,
+    });
+
+    const status = await syncHouseholdStatus(tx, rsvp.id, attendance, now);
+
     return {
-      ok: false,
-      reason: validation.rejection.code,
-      message: validation.rejection.message,
+      ok: true as const,
+      rsvp: { ...rsvp, status, answerShape: "PER_MEMBER" as const },
+      attendees: [],
+      attendance,
+      responseToken: null,
     };
+  });
+}
+
+/**
+ * An unlisted guest's answer: a status and a number of people.
+ *
+ * Unchanged from before KAN-44, deliberately. A guest arriving on the event's
+ * general link has no members to attend — nobody listed them — so there is
+ * nothing to count and they say how many they bring. Two shapes is the honest
+ * outcome.
+ */
+async function submitPartySize(
+  input: SubmitRsvpInput,
+  resolved: NonNullable<
+    Awaited<ReturnType<typeof resolvePublicToken>> | ResolvedResponse
+  >,
+  now: Date,
+): Promise<SubmitRsvpResult> {
+  const db = getDb();
+
+  if (!input.status) {
+    return refuse("STATUS_REQUIRED", "Say whether you're coming.");
+  }
+  const status = input.status;
+
+  const names = (input.attendeeNames ?? []).map((n) => n.trim()).filter(Boolean);
+
+  const validation = validateRsvp(
+    { status, partySize: input.partySize ?? null, attendeeNames: names },
+    resolved.event,
+    now,
+  );
+  if (!validation.ok) {
+    return refuse(validation.rejection.code, validation.rejection.message);
   }
 
   if (resolved.kind !== "GENERAL_LINK" && !resolved.invitation) {
@@ -154,7 +378,8 @@ export async function submitRsvp(
         eventId: settled.eventId,
         familyId: settled.familyId,
         invitationId: settled.id,
-        status: input.status,
+        status,
+        answerShape: "PARTY_SIZE",
         partySize,
         message,
         createdAt: now,
@@ -164,7 +389,8 @@ export async function submitRsvp(
         target: [rsvps.eventId, rsvps.familyId],
         set: {
           invitationId: settled.id,
-          status: input.status,
+          status,
+          answerShape: "PARTY_SIZE",
           partySize,
           message,
           // The injected clock, exactly as the insert above uses it — not SQL
@@ -192,7 +418,13 @@ export async function submitRsvp(
       );
     }
 
-    return { ok: true as const, rsvp, attendees: names, responseToken };
+    return {
+      ok: true as const,
+      rsvp,
+      attendees: names,
+      attendance: await currentAttendance(tx, rsvp.id),
+      responseToken,
+    };
   });
 }
 

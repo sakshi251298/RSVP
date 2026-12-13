@@ -41,22 +41,26 @@ async function host(overrides: Record<string, unknown> = {}) {
 async function familyOf(
   user: { token: string },
   name: string,
-  members: Record<string, unknown>[] = [],
+  members: Record<string, unknown>[] = [{ name: `${name} (one)` }],
 ) {
   const { body: family } = await callJson(createFamily, {
     url: "/api/v1/families",
     json: { name },
     token: user.token,
   });
+  const added = [];
   for (const member of members) {
-    await callJson(addMember, {
+    const { body } = await callJson(addMember, {
       url: `/api/v1/families/${family.id}/members`,
       params: { id: family.id },
       json: member,
       token: user.token,
     });
+    added.push(body as { id: string; name: string });
   }
-  return family as { id: string; name: string };
+  return Object.assign(family as { id: string; name: string }, {
+    members: added,
+  });
 }
 
 function invite(
@@ -88,16 +92,36 @@ describe("POST /api/v1/events/{id}/invitations — inviting a household", () => 
     expect(body.invitationToken.length).toBeGreaterThanOrEqual(32);
   });
 
-  it("issues the owner a separate response token, which is not the view link", async () => {
+  it("issues each member their own response token, none of them the view link", async () => {
     const { user, event } = await host();
-    const family = await familyOf(user, "The Patels");
+    const family = await familyOf(user, "The Patels", [
+      { name: "Asha" },
+      { name: "Ravi" },
+    ]);
 
     const { body } = await invite(user, event.id, family.id);
 
-    // Viewing and answering are different capabilities: every member holds the
-    // invitation link, only the owner holds the response token.
-    expect(typeof body.responseToken).toBe("string");
-    expect(body.responseToken).not.toBe(body.invitationToken);
+    /*
+      Viewing and answering are different capabilities, and answering is now
+      per person: every member of the household holds the invitation link, and
+      each member holds a response credential of their own. The host holds
+      none — `responseToken` is gone from this payload, because there is no
+      such thing as the household's own answer to hold a credential for.
+    */
+    expect(body.responseToken).toBeUndefined();
+    expect(body.memberLinks).toHaveLength(2);
+    expect(body.memberLinks.map((l: any) => l.name)).toEqual(["Asha", "Ravi"]);
+    for (const link of body.memberLinks) {
+      expect(typeof link.responseToken).toBe("string");
+      expect(link.responseToken).not.toBe(body.invitationToken);
+    }
+    // And the two members' credentials are different from each other, or one
+    // guest could answer in the other's name.
+    expect(body.memberLinks[0].responseToken).not.toBe(
+      body.memberLinks[1].responseToken,
+    );
+    // Exactly one of them reaches the whole household.
+    expect(body.memberLinks.filter((l: any) => l.isPrimary)).toHaveLength(1);
   });
 
   it("issues each household an unguessable link that leaks nothing", async () => {
@@ -238,13 +262,16 @@ describe("who in the household can actually be reached", () => {
 
   it("reports an empty household honestly rather than failing", async () => {
     const { user, event } = await host();
-    const family = await familyOf(user, "Just me, unfilled");
+    const family = await familyOf(user, "Just me, unfilled", []);
 
     const { status, body } = await invite(user, event.id, family.id);
 
     expect(status).toBe(201);
     expect(body.members.withEmail).toEqual([]);
     expect(body.members.withoutEmail).toEqual([]);
+    // Nobody to invite is nobody to issue a credential to. The host does not
+    // get one in their place, which is the whole of this ticket in one line.
+    expect(body.memberLinks).toEqual([]);
   });
 
   it("reports each household's own members, not the other household's", async () => {
@@ -281,10 +308,11 @@ describe("one household cannot reach another household's invitation", () => {
     // Observed through the public write path: the Shahs' response credential
     // must answer for the Shahs and must not be able to speak for the Patels.
     // There is no id in the request to point anywhere else with.
+    const shahLink = b.body.memberLinks[0].responseToken;
     const submitted = await callJson(submitRsvp, {
-      url: `/api/v1/public/invitations/${b.body.responseToken}/rsvp`,
-      params: { token: b.body.responseToken },
-      json: { status: "YES", partySize: 2 },
+      url: `/api/v1/public/invitations/${shahLink}/rsvp`,
+      params: { token: shahLink },
+      json: { status: "YES" },
     });
     expect(submitted.status).toBe(200);
 
@@ -305,7 +333,7 @@ describe("one household cannot reach another household's invitation", () => {
     const { status } = await callJson(submitRsvp, {
       url: "/api/v1/public/invitations/not-a-real-token/rsvp",
       params: { token: "not-a-real-token" },
-      json: { status: "YES", partySize: 1 },
+      json: { status: "YES" },
     });
 
     expect(status).toBe(404);

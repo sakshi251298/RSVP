@@ -6,10 +6,12 @@ import {
   families,
   familyMembers,
   invitations,
+  rsvpAttendance,
   rsvpAttendees,
   rsvps,
   rsvpTokens,
 } from "@/db/schema";
+import type { ANSWER_SHAPES } from "@/db/schema";
 import { deriveToken, hashToken } from "@/lib/tokens";
 
 /**
@@ -141,17 +143,53 @@ export interface PublicEventView {
  */
 export type PublicTokenKind = ResolvedPublicToken["kind"] | "RESPONSE";
 
+/**
+ * One of the household's people, with their own answer.
+ *
+ * `status` is null for somebody who has not said yet — the absence of a row,
+ * not a fourth state. The ids are here because the form posts against them:
+ * a name is not an identity in a family with two Ravis.
+ */
+export interface MemberAnswerView {
+  memberId: string;
+  name: string;
+  isPrimary: boolean;
+  status: (typeof rsvps.$inferSelect)["status"] | null;
+}
+
+/** Who is reading, when the reader holds a member's own credential. */
+export interface ViewerIdentity {
+  memberId: string;
+  name: string;
+  /** True when this reader may answer for everybody, not only themselves. */
+  isPrimary: boolean;
+}
+
 export interface PublicInvitationView {
   tokenKind: PublicTokenKind;
   event: PublicEventView;
   /** The household this link belongs to, when it belongs to one. */
   householdName: string | null;
   /**
-   * The household's members, so the form can pre-fill the names the guest
-   * would otherwise retype. Empty for a general-link arrival, which has no
-   * household yet.
+   * Which shape this reader answers in: `PER_MEMBER` for a listed household,
+   * whose people are known, and `PARTY_SIZE` for a guest nobody listed, who
+   * says how many they bring. Stated rather than inferred from whether
+   * `members` is empty — the page renders two different forms from it.
+   */
+  answerShape: (typeof ANSWER_SHAPES)[number];
+  /**
+   * The household's people and their answers. Empty for a general-link
+   * arrival, which has no household yet.
+   */
+  members: MemberAnswerView[];
+  /**
+   * The household's member names, for pre-filling the attendee rows an
+   * unlisted guest types. Kept separate from `members` because it is a
+   * convenience for one form and not an identity for anything.
    */
   householdMembers: string[];
+  /** Who this link belongs to, or null for a view link or a general link. */
+  viewer: ViewerIdentity | null;
   /** The answer already on file, so a returning guest sees it rather than a blank form. */
   currentResponse: {
     status: (typeof rsvps.$inferSelect)["status"];
@@ -198,60 +236,119 @@ export async function publicInvitation(
       tokenKind: "GENERAL_LINK",
       event: publicEventView(resolved.event),
       householdName: null,
+      // Nobody listed this guest, so they have nobody to answer for but
+      // themselves, and no member rows to answer against.
+      answerShape: "PARTY_SIZE",
+      members: [],
       householdMembers: [],
+      viewer: null,
       currentResponse: null,
     };
   }
 
-  const db = getDb();
-
-  const members = await db
-    .select({ name: familyMembers.name })
-    .from(familyMembers)
-    .where(
-      and(
-        eq(familyMembers.familyId, resolved.familyId),
-        eq(familyMembers.isActive, true),
-      ),
-    )
-    .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id));
-
-  const [existing] = await db
-    .select()
-    .from(rsvps)
-    .where(
-      and(
-        eq(rsvps.eventId, resolved.event.id),
-        eq(rsvps.familyId, resolved.familyId),
-      ),
-    )
-    .limit(1);
-
-  let attendeeNames: string[] = [];
-  if (existing) {
-    const rows = await db
-      .select({ name: rsvpAttendees.name })
-      .from(rsvpAttendees)
-      .where(eq(rsvpAttendees.rsvpId, existing.id))
-      .orderBy(asc(rsvpAttendees.position), asc(rsvpAttendees.id));
-    attendeeNames = rows.map((r) => r.name);
-  }
+  const [existing, members] = await Promise.all([
+    householdAnswer(resolved.event.id, resolved.familyId),
+    householdMemberAnswers(resolved.event.id, resolved.familyId),
+  ]);
 
   return {
     tokenKind: "INVITATION",
     event: publicEventView(resolved.event),
     householdName: resolved.familyName,
+    answerShape: answerShapeFor(members),
+    members,
     householdMembers: members.map((m) => m.name),
-    currentResponse: existing
-      ? {
-          status: existing.status,
-          partySize: existing.partySize,
-          message: existing.message,
-          attendeeNames,
-          updatedAt: existing.updatedAt,
-        }
-      : null,
+    // A view link belongs to the household, not to a person: it names nobody,
+    // and it is the one credential here that cannot answer at all.
+    viewer: null,
+    currentResponse: existing,
   };
+}
+
+/**
+ * Which shape a household answers in.
+ *
+ * A household with members answers **per person** — that is what having
+ * members means, and it is the same condition the write path decides on, since
+ * a member credential only exists for a member. A household with none has
+ * nobody to attend and therefore a number: the ad-hoc case, and also a listed
+ * household nobody has been added to yet, which has nobody who can answer at
+ * all.
+ */
+export function answerShapeFor(
+  members: unknown[],
+): (typeof ANSWER_SHAPES)[number] {
+  return members.length > 0 ? "PER_MEMBER" : "PARTY_SIZE";
+}
+
+/** The household's envelope and the free-text names on it, or null. */
+export async function householdAnswer(
+  eventId: string,
+  familyId: string,
+): Promise<PublicInvitationView["currentResponse"]> {
+  const db = getDb();
+
+  const [existing] = await db
+    .select()
+    .from(rsvps)
+    .where(and(eq(rsvps.eventId, eventId), eq(rsvps.familyId, familyId)))
+    .limit(1);
+  if (!existing) return null;
+
+  const rows = await db
+    .select({ name: rsvpAttendees.name })
+    .from(rsvpAttendees)
+    .where(eq(rsvpAttendees.rsvpId, existing.id))
+    .orderBy(asc(rsvpAttendees.position), asc(rsvpAttendees.id));
+
+  return {
+    status: existing.status,
+    // Only ever the number an unlisted guest typed. A listed household's row
+    // holds NULL here, and a reader that showed it would be showing nothing.
+    partySize: existing.answerShape === "PARTY_SIZE" ? existing.partySize : null,
+    message: existing.message,
+    attendeeNames: existing.answerShape === "PARTY_SIZE" ? rows.map((r) => r.name) : [],
+    updatedAt: existing.updatedAt,
+  };
+}
+
+/**
+ * The household's active members with each one's own answer, oldest first.
+ *
+ * A left join, because "has not answered" is an absent row rather than a
+ * status, and the form has to show the people who have said nothing — they are
+ * the ones it is asking about.
+ */
+export async function householdMemberAnswers(
+  eventId: string,
+  familyId: string,
+): Promise<MemberAnswerView[]> {
+  const rows = await getDb()
+    .select({
+      memberId: familyMembers.id,
+      name: familyMembers.name,
+      isPrimary: familyMembers.isPrimary,
+      status: rsvpAttendance.status,
+    })
+    .from(familyMembers)
+    .leftJoin(
+      rsvpAttendance,
+      and(
+        eq(rsvpAttendance.familyMemberId, familyMembers.id),
+        eq(rsvpAttendance.eventId, eventId),
+      ),
+    )
+    .where(
+      and(eq(familyMembers.familyId, familyId), eq(familyMembers.isActive, true)),
+    )
+    .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id));
+
+  return rows.map((row) => ({
+    memberId: row.memberId,
+    name: row.name,
+    isPrimary: row.isPrimary,
+    status: row.status as MemberAnswerView["status"],
+  }));
 }
 
 export interface AdHocHousehold {

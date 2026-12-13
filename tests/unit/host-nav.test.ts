@@ -5,6 +5,7 @@ import InvitePage from "@/app/invite/[token]/page";
 import {
   createUser,
   createFamily,
+  createFamilyMember,
   createEvent,
   createInvitation,
 } from "../helpers/factories";
@@ -169,6 +170,8 @@ describe("the guest's invitation page", () => {
       title: "Diwali at the Patels",
     });
     const family = await createFamily(guest.id, { name: "The Patels" });
+    // Somebody has to be in the household for anybody to hold a response link.
+    await createFamilyMember(family.id, { name: "Asha" });
     const { responseToken } = await createInvitation(event.id, family.id);
 
     const html = renderToStaticMarkup(

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { GET } from "@/app/api/v1/public/invitations/[token]/route";
 import { POST } from "@/app/api/v1/public/invitations/[token]/rsvp/route";
+import { GET as SHOW } from "@/app/api/v1/public/rsvp/[token]/route";
 import { deriveToken } from "@/lib/tokens";
 import { callJson } from "../helpers/call";
 import {
@@ -39,10 +40,12 @@ async function invitedHousehold() {
     maxPartySize: 8,
   });
   const family = await createFamily(guest.id, { name: "The Patels" });
-  await createFamilyMember(family.id, { name: "Asha" });
-  await createFamilyMember(family.id, { name: "Ravi" });
+  const asha = await createFamilyMember(family.id, { name: "Asha" });
+  const ravi = await createFamilyMember(family.id, { name: "Ravi" });
   const { token, responseToken } = await createInvitation(event.id, family.id);
-  return { event, family, token, responseToken };
+  // Asha is the household's main member, so `responseToken` is hers and it
+  // reaches Ravi as well.
+  return { event, family, asha, ravi, token, responseToken };
 }
 
 describe("GET /api/v1/public/invitations/{token}", () => {
@@ -68,38 +71,94 @@ describe("GET /api/v1/public/invitations/{token}", () => {
     expect(body.householdMembers).toEqual(["Asha", "Ravi"]);
   });
 
-  it("shows the answer already on file to a household coming back", async () => {
-    const { token, responseToken } = await invitedHousehold();
-    // Answered by the owner, with the credential only the owner holds; read
-    // back through the view link every member holds.
+  it("shows the answers already on file to a household coming back", async () => {
+    const { token, responseToken, asha, ravi } = await invitedHousehold();
+    // Answered with Asha's credential, which reaches the household; read back
+    // through the view link every member holds.
     await callJson(POST, {
       url: `/api/v1/public/invitations/${responseToken}/rsvp`,
       params: { token: responseToken },
-      json: { status: "YES", partySize: 2, attendeeNames: ["Asha", "Ravi"], message: "Bringing laddu" },
+      json: {
+        attendance: [
+          { memberId: asha.id, status: "YES" },
+          { memberId: ravi.id, status: "MAYBE" },
+        ],
+        message: "Bringing laddu",
+      },
       ip: nextIp(),
     });
 
     const { body } = await get(token);
+    expect(body.answerShape).toBe("PER_MEMBER");
     expect(body.currentResponse.status).toBe("YES");
-    expect(body.currentResponse.partySize).toBe(2);
-    expect(body.currentResponse.attendeeNames).toEqual(["Asha", "Ravi"]);
     expect(body.currentResponse.message).toBe("Bringing laddu");
+    // Per person, in the order the household lists them — which is what a
+    // member coming back needs to see before they change their own.
+    expect(
+      body.members.map((m: { name: string; status: string | null }) => [
+        m.name,
+        m.status,
+      ]),
+    ).toEqual([
+      ["Asha", "YES"],
+      ["Ravi", "MAYBE"],
+    ]);
   });
 
-  // The order a guest types the names in is the order the host should read
-  // them in, and all the rows are written in one statement sharing a single
-  // timestamp — so the order has to be stored rather than inferred.
-  it("keeps the attendee names in the order the guest gave them", async () => {
-    const { token, responseToken } = await invitedHousehold();
-    const names = ["Zubin", "Asha", "Mira", "Ravi"];
+  it("shows a member with no answer yet as unanswered, not as a no", async () => {
+    const { token, responseToken, asha } = await invitedHousehold();
     await callJson(POST, {
       url: `/api/v1/public/invitations/${responseToken}/rsvp`,
       params: { token: responseToken },
+      json: { attendance: [{ memberId: asha.id, status: "YES" }] },
+      ip: nextIp(),
+    });
+
+    const { body } = await get(token);
+    // There is no fourth status: a member with no row has not answered, and
+    // that is a different thing from having declined.
+    expect(
+      body.members.map((m: { name: string; status: string | null }) => [
+        m.name,
+        m.status,
+      ]),
+    ).toEqual([
+      ["Asha", "YES"],
+      ["Ravi", null],
+    ]);
+  });
+
+  /*
+    The order a guest types the names in is the order the host should read them
+    in, and all the rows are written in one statement sharing a single
+    timestamp — so the order has to be stored rather than inferred. This is now
+    the general link's business alone: it is the only place anybody types
+    names, because a listed household's people are already named.
+  */
+  it("keeps a general-link guest's attendee names in the order they gave them", async () => {
+    const host = await createUser();
+    const event = await createEvent(host.id);
+    const general = deriveToken(
+      "event-general",
+      event.id,
+      event.generalLinkTokenVersion,
+    );
+    const names = ["Zubin", "Asha", "Mira", "Ravi"];
+    const { body: answered } = await callJson(POST, {
+      url: `/api/v1/public/invitations/${general}/rsvp`,
+      params: { token: general },
       json: { status: "YES", partySize: 4, attendeeNames: names },
       ip: nextIp(),
     });
 
-    expect((await get(token)).body.currentResponse.attendeeNames).toEqual(names);
+    // Read back through the credential the guest was handed, which is the only
+    // link they have: nobody listed them, so there is no household view link.
+    const { body } = await callJson(SHOW, {
+      url: `/api/v1/public/rsvp/${answered.responseToken}`,
+      params: { token: answered.responseToken },
+    });
+    expect(body.answerShape).toBe("PARTY_SIZE");
+    expect(body.currentResponse.attendeeNames).toEqual(names);
   });
 
   /**

@@ -1,10 +1,16 @@
 import { describe, it, expect } from "vitest";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { rsvps } from "@/db/schema";
+import { rsvpAttendance, rsvps } from "@/db/schema";
 import { submitRsvp } from "@/services/submit-rsvp";
 import { eventDashboard } from "@/services/dashboard";
-import { createUser, createEvent, createFamily, createInvitation } from "../helpers/factories";
+import {
+  createUser,
+  createEvent,
+  createFamily,
+  createFamilyMember,
+  createInvitation,
+} from "../helpers/factories";
 
 /**
  * One clock, injected, on both write paths.
@@ -30,8 +36,9 @@ async function invited() {
     rsvpDeadline: new Date("2026-04-01T00:00:00.000Z"),
   });
   const family = await createFamily(host.id);
+  const elsa = await createFamilyMember(family.id, { name: "Elsa" });
   const { responseToken } = await createInvitation(event.id, family.id);
-  return { host, event, family, responseToken };
+  return { host, event, family, elsa, responseToken };
 }
 
 const stored = async (eventId: string) => {
@@ -41,12 +48,10 @@ const stored = async (eventId: string) => {
 
 describe("submitRsvp uses the injected clock on both the insert and the update", () => {
   it("records the injected now as updatedAt when editing an existing answer", async () => {
-    const { event, responseToken } = await invited();
+    const { event, elsa, responseToken } = await invited();
 
     const first = await submitRsvp(
-      // Two names for a party of two: a list that disagrees with the number is
-      // refused, which is a different rule and not what this file tests.
-      { token: responseToken, status: "YES", partySize: 2, attendeeNames: ["Asha", "Dev"] },
+      { token: responseToken, attendance: [{ memberId: elsa.id, status: "YES" }] },
       FIRST,
     );
     expect(first.ok).toBe(true);
@@ -57,7 +62,7 @@ describe("submitRsvp uses the injected clock on both the insert and the update",
 
     // The same household changes its mind. This is the upsert's update branch.
     const second = await submitRsvp(
-      { token: responseToken, status: "NO" },
+      { token: responseToken, attendance: [{ memberId: elsa.id, status: "NO" }] },
       LATER,
     );
     expect(second.ok).toBe(true);
@@ -68,13 +73,25 @@ describe("submitRsvp uses the injected clock on both the insert and the update",
     expect(after.updatedAt.toISOString()).toBe(LATER.toISOString());
     // created_at is not touched by an edit.
     expect(after.createdAt.toISOString()).toBe(FIRST.toISOString());
+
+    /*
+      And the same for the per-person row, which has the same hazard in its own
+      column: `set_at` is what the host reads as "when they answered", one
+      person at a time, and the upsert's update branch writes it too.
+    */
+    const [row] = await getDb()
+      .select({ setAt: rsvpAttendance.setAt, createdAt: rsvpAttendance.createdAt })
+      .from(rsvpAttendance)
+      .where(eq(rsvpAttendance.familyMemberId, elsa.id));
+    expect(row.setAt.toISOString()).toBe(LATER.toISOString());
+    expect(row.createdAt.toISOString()).toBe(FIRST.toISOString());
   });
 
   it("never records updatedAt earlier than createdAt", async () => {
     const { event, responseToken } = await invited();
 
     await submitRsvp({ token: responseToken, status: "MAYBE" }, FIRST);
-    await submitRsvp({ token: responseToken, status: "YES", partySize: 1 }, LATER);
+    await submitRsvp({ token: responseToken, status: "YES" }, LATER);
 
     const row = await stored(event.id);
     expect(row.updatedAt.getTime()).toBeGreaterThanOrEqual(row.createdAt.getTime());
@@ -83,7 +100,7 @@ describe("submitRsvp uses the injected clock on both the insert and the update",
   it("shows the host the injected answer time, not the database's", async () => {
     const { host, event, responseToken } = await invited();
 
-    await submitRsvp({ token: responseToken, status: "YES", partySize: 3 }, FIRST);
+    await submitRsvp({ token: responseToken, status: "YES" }, FIRST);
     await submitRsvp({ token: responseToken, status: "NO" }, LATER);
 
     // "respondedAt" on the dashboard is this column. A host reading it after an

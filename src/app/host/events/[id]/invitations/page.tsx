@@ -22,7 +22,6 @@ import {
   deliverySummary,
   gapHeading,
   reached,
-  responseLinkRecipient,
 } from "./delivery";
 import { GeneralLink, ResponseLink, ViewLink } from "./links";
 
@@ -65,11 +64,11 @@ const path = (eventId: string) => `/host/events/${eventId}/invitations`;
 function Recipient({
   name,
   email,
-  holdsResponseLink,
+  scope,
 }: {
   name: string;
   email: string | null;
-  holdsResponseLink: boolean;
+  scope: "HOUSEHOLD" | "SELF" | null;
 }) {
   return (
     <li className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
@@ -88,13 +87,25 @@ function Recipient({
         </span>
       ) : null}
       {/*
-        Which of the two links this person was sent. Said in words rather than
-        with a colour or an icon, because it is the difference between a
-        relative who can read the invitation and the one person who can answer
-        for everybody.
+        What the link this person was sent can answer for. Said in words rather
+        than with a colour or an icon, because it is the difference between a
+        relative who answers for themselves and the one who can answer for
+        everybody.
       */}
-      <Badge variant={holdsResponseLink ? "warning" : "muted"}>
-        {holdsResponseLink ? "response link" : "view only"}
+      <Badge
+        variant={
+          scope === "HOUSEHOLD"
+            ? "warning"
+            : scope === "SELF"
+              ? "muted"
+              : "destructive"
+        }
+      >
+        {scope === "HOUSEHOLD"
+          ? "answers for everyone"
+          : scope === "SELF"
+            ? "answers for self"
+            : "no response link"}
       </Badge>
     </li>
   );
@@ -333,12 +344,10 @@ function Household({
   confirmingRevoke: boolean;
 }) {
   const revoked = invitation.revokedAt !== null;
-  const sentTo = responseLinkRecipient(
-    invitation.members,
-    ownerEmail,
-    invitation.responseToken !== null,
+  const people = reached(invitation.members, invitation.memberLinks);
+  const emailByMember = new Map(
+    invitation.members.withEmail.map((m) => [m.id, m.email]),
   );
-  const people = reached(invitation.members, sentTo);
   const gaps = invitation.members.withoutEmail;
   const lastSent = eventWhen(invitation.lastSentAt, timezone);
 
@@ -377,12 +386,12 @@ function Household({
               Emailed ({people.length})
             </h4>
             <ul className="mt-1 flex list-none flex-col gap-1 p-0">
-              {people.map(({ member, holdsResponseLink }) => (
+              {people.map(({ member, scope }) => (
                 <Recipient
                   key={member.id}
                   name={member.name}
                   email={member.email}
-                  holdsResponseLink={holdsResponseLink}
+                  scope={scope}
                 />
               ))}
             </ul>
@@ -429,13 +438,24 @@ function Household({
           />
         ) : null}
 
-        {!revoked && invitation.responseToken ? (
-          <ResponseLink
-            token={invitation.responseToken}
-            household={invitation.familyName}
-            sentTo={sentTo}
-          />
-        ) : null}
+        {/*
+          One response link per person. There is no single "the" response link
+          any more: that was the defect — the household's one credential went to
+          whoever created the household, which for a host-built household is
+          the host, so the guests could not answer.
+        */}
+        {!revoked
+          ? invitation.memberLinks.map((link) => (
+              <ResponseLink
+                key={link.memberId}
+                token={link.responseToken}
+                household={invitation.familyName}
+                person={link.name}
+                scope={link.isPrimary ? "HOUSEHOLD" : "SELF"}
+                sentTo={emailByMember.get(link.memberId) ?? null}
+              />
+            ))
+          : null}
 
         <div className="flex flex-wrap items-center gap-2">
           {/*

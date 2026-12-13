@@ -8,6 +8,7 @@ import { callJson } from "../helpers/call";
 import {
   createUser,
   createFamily,
+  createFamilyMember,
   createEvent,
   createInvitation,
 } from "../helpers/factories";
@@ -23,9 +24,11 @@ async function scenario() {
   const guest = await createUser();
   const event = await createEvent(host.id, { title: "Diwali at the Patels" });
   const family = await createFamily(guest.id, { name: "The Patels" });
+  // Somebody has to be in the household for anybody to hold a credential.
+  const asha = await createFamilyMember(family.id, { name: "Asha" });
   const invited = await createInvitation(event.id, family.id);
   const uninvited = await createFamily(host.id, { name: "The Novaks" });
-  return { host, event, family, invited, uninvited };
+  return { host, event, family, asha, invited, uninvited };
 }
 
 const patchEvent = (
@@ -80,7 +83,7 @@ describe("cancelling an event", () => {
       url: `/api/v1/public/invitations/${invited.responseToken}/rsvp`,
       method: "POST",
       params: { token: invited.responseToken },
-      json: { status: "YES", partySize: 2 },
+      json: { status: "YES" },
       ip: "203.0.113.60",
     });
     expect(fromInvitation.status).toBe(422);
@@ -104,7 +107,7 @@ describe("cancelling an event", () => {
       url: `/api/v1/public/invitations/${invited.responseToken}/rsvp`,
       method: "POST",
       params: { token: invited.responseToken },
-      json: { status: "YES", partySize: 4 },
+      json: { status: "YES" },
       ip: "203.0.113.62",
     });
     expect(first.status).toBe(200);
@@ -159,7 +162,7 @@ describe("cancelling an event", () => {
       url: `/api/v1/public/invitations/${invited.responseToken}/rsvp`,
       method: "POST",
       params: { token: invited.responseToken },
-      json: { status: "YES", partySize: 3 },
+      json: { status: "YES" },
       ip: "203.0.113.64",
     });
     expect(answer.status).toBe(200);

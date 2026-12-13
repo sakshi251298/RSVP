@@ -24,10 +24,45 @@ import { Button } from "@/components/ui/button";
  * about a mistake without a round trip; now that the round trip is the only
  * path, a second copy of the rules could only disagree with the real one.
  * `domain/rsvp-validation` decides and `./messages` says it in words.
+ *
+ * ## Two questions, not one
+ *
+ * Since KAN-44 this form asks one of two things, decided by `answerShape`:
+ *
+ *   - a **listed household** answers person by person, because its people are
+ *     known. The main member is shown a row for everybody and may answer for
+ *     all of them in one submission; anybody else is shown their own row and
+ *     only their own, which is also all their credential can write. There is
+ *     no party-size field at all, because there is nothing for a number to
+ *     mean when the people are named.
+ *   - an **unlisted guest** from the event's general link has nobody to name,
+ *     so they get the number-and-names form, unchanged.
+ *
+ * Both post to the same handler. The per-person answers go as one field per
+ * member, named `attendance:<memberId>`, which is a plain radio group per row
+ * and therefore works with scripting off like everything else here.
  */
+
+export interface MemberRow {
+  memberId: string;
+  name: string;
+  isPrimary: boolean;
+  status: "YES" | "NO" | "MAYBE" | null;
+}
 
 export interface RsvpFormProps {
   token: string;
+  /**
+   * Which question this form asks. `PER_MEMBER` asks about named people — one
+   * answer each, which is the household's real answer since KAN-44.
+   * `PARTY_SIZE` asks an unlisted guest how many they bring, because they have
+   * no people to name.
+   */
+  answerShape: "PER_MEMBER" | "PARTY_SIZE";
+  /** The household's people and their own answers. Empty for an unlisted guest. */
+  members: MemberRow[];
+  /** Who holds this link, when it is a member's. */
+  viewer: { memberId: string; name: string; isPrimary: boolean } | null;
   /** Names already known for the household, used to pre-fill the attendee rows. */
   householdMembers: string[];
   maxPartySize: number | null;
@@ -68,9 +103,22 @@ const ERROR_FIELD: Record<string, "status" | "partySize" | "attendees"> = {
 
 type Choice = "YES" | "NO" | "MAYBE" | "";
 
+/**
+ * The three answers, in the household's voice and in one person's.
+ *
+ * Two sets rather than one, because "Yes, we'll be there" against a named
+ * child's row is the wrong sentence — it is the old model's sentence, and this
+ * form is the first place a guest would read it.
+ */
 const CHOICES: { value: Exclude<Choice, "">; label: string }[] = [
   { value: "YES", label: "Yes, we'll be there" },
   { value: "NO", label: "No, we can't make it" },
+  { value: "MAYBE", label: "Maybe" },
+];
+
+const PERSON_CHOICES: { value: Exclude<Choice, "">; label: string }[] = [
+  { value: "YES", label: "Coming" },
+  { value: "NO", label: "Not coming" },
   { value: "MAYBE", label: "Maybe" },
 ];
 
@@ -91,8 +139,83 @@ function resize(names: string[], size: number, known: string[]): string[] {
 const FIELD =
   "w-full rounded-md border border-input bg-card px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
 
+/**
+ * One radio group of three answers.
+ *
+ * Extracted because there are now between one and however-many-members of
+ * them on a page, and because the tap-target floor, the focus ring and the
+ * chosen-answer border are not things to have two copies of. `name` is what
+ * decides whose answer it is: `status` for the single question, or
+ * `attendance:<memberId>` for a person's row.
+ */
+function ChoiceGroup({
+  name,
+  legend,
+  helpId,
+  help,
+  choices,
+  value,
+  onChange,
+  aria,
+}: {
+  name: string;
+  legend: string;
+  helpId: string;
+  help: string;
+  choices: { value: Exclude<Choice, "">; label: string }[];
+  value: Choice;
+  onChange: (next: Exclude<Choice, "">) => void;
+  aria: Record<string, unknown>;
+}) {
+  return (
+    <fieldset className="mt-6" {...aria}>
+      <legend className="font-medium">{legend}</legend>
+      <span id={helpId} className="sr-only">
+        {help}
+      </span>
+      <div className="mt-2 grid gap-2">
+        {choices.map((choice) => (
+          <label
+            key={choice.value}
+            /*
+             * `choice` is the class the 44px floor and the focus ring in
+             * `./styles` key off. The whole row is the tap target and the
+             * whole row lights up, not the dial inside it.
+             */
+            className={`choice flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 font-medium transition-colors ${
+              value === choice.value
+                ? /*
+                   * `accent-safe`, not `primary`: this border is how a guest
+                   * sees which answer is chosen, so it is a state indicator
+                   * and needs 3:1 against the card whatever colour the host
+                   * picked. The tint behind it is a fill and can stay the
+                   * host's own. See `lib/event-theme`.
+                   */
+                  "border-accent-safe bg-primary/10"
+                : "border-input bg-card hover:bg-accent"
+            }`}
+          >
+            <input
+              type="radio"
+              name={name}
+              value={choice.value}
+              checked={value === choice.value}
+              onChange={() => onChange(choice.value)}
+              className="size-5"
+            />
+            {choice.label}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 export function RsvpForm({
   token,
+  answerShape,
+  members,
+  viewer,
   householdMembers,
   maxPartySize,
   askHouseholdName,
@@ -112,7 +235,26 @@ export function RsvpForm({
   );
   const [sending, setSending] = useState(false);
 
-  const showParty = status !== "NO";
+  /**
+   * Which people this form asks about. The main member is asked about
+   * everybody — "accept for all four" in one submission — and anybody else
+   * about themselves alone, which is also the only thing their credential can
+   * write. A row for somebody they cannot answer for would be a control the
+   * server refuses.
+   */
+  const asked: MemberRow[] =
+    answerShape !== "PER_MEMBER"
+      ? []
+      : viewer?.isPrimary
+        ? members
+        : members.filter((m) => m.memberId === viewer?.memberId);
+
+  const [answers, setAnswers] = useState<Record<string, Choice>>(() =>
+    Object.fromEntries(asked.map((m) => [m.memberId, m.status ?? ""])),
+  );
+
+  const perMember = answerShape === "PER_MEMBER";
+  const showParty = !perMember && status !== "NO";
 
   /**
    * The field the refusal is about, and the two attributes that say so.
@@ -195,48 +337,57 @@ export function RsvpForm({
         `legend` is that name. The three single-field questions below used to be
         fieldsets too, which gave a screen reader an unnamed group around each
         one — "group, group, group" — so they are plain blocks now and only the
-        two genuine groups, the answer and the names, are fieldsets.
+        genuine groups, the answers and the names, are fieldsets.
+
+        One group per person for a listed household. The legend is the person's
+        name, which is what makes a column of identical radio dials readable
+        aloud: "Aarav Patel, Coming, Not coming, Maybe".
       */}
-      <fieldset className="mt-6" {...fieldAria("status", "status-help")}>
-        <legend className="font-medium">Are you coming?</legend>
-        <span id="status-help" className="sr-only">
-          Choose one. Your whole household answers once.
-        </span>
-        <div className="mt-2 grid gap-2">
-          {CHOICES.map((choice) => (
-            <label
-              key={choice.value}
-              /*
-               * `choice` is the class the 44px floor and the focus ring in
-               * `./styles` key off. The whole row is the tap target and the
-               * whole row lights up, not the dial inside it.
-               */
-              className={`choice flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 font-medium transition-colors ${
-                status === choice.value
-                  ? /*
-                     * `accent-safe`, not `primary`: this border is how a guest
-                     * sees which answer is chosen, so it is a state indicator
-                     * and needs 3:1 against the card whatever colour the host
-                     * picked. The tint behind it is a fill and can stay the
-                     * host's own. See `lib/event-theme`.
-                     */
-                    "border-accent-safe bg-primary/10"
-                  : "border-input bg-card hover:bg-accent"
-              }`}
-            >
-              <input
-                type="radio"
-                name="status"
-                value={choice.value}
-                checked={status === choice.value}
-                onChange={() => setStatus(choice.value)}
-                className="size-5"
-              />
-              {choice.label}
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      {perMember ? (
+        asked.map((member, index) => (
+          <ChoiceGroup
+            key={member.memberId}
+            name={`attendance:${member.memberId}`}
+            legend={
+              member.memberId === viewer?.memberId
+                ? `${member.name} (you)`
+                : member.name
+            }
+            helpId={`status-help-${member.memberId}`}
+            help={
+              member.memberId === viewer?.memberId
+                ? "Choose one. This is your own answer."
+                : `Choose one for ${member.name}. They can change it themselves from their own link.`
+            }
+            choices={PERSON_CHOICES}
+            value={answers[member.memberId] ?? ""}
+            onChange={(next) =>
+              setAnswers((current) => ({ ...current, [member.memberId]: next }))
+            }
+            /*
+              The refusal is about the answers as a whole — nobody chosen —
+              so it is pointed at from the first group rather than from all of
+              them, which would read it out once per person.
+            */
+            aria={
+              index === 0
+                ? fieldAria("status", `status-help-${member.memberId}`)
+                : { "aria-describedby": `status-help-${member.memberId}` }
+            }
+          />
+        ))
+      ) : (
+        <ChoiceGroup
+          name="status"
+          legend="Are you coming?"
+          helpId="status-help"
+          help="Choose one, for everyone you are bringing."
+          choices={CHOICES}
+          value={status}
+          onChange={setStatus}
+          aria={fieldAria("status", "status-help")}
+        />
+      )}
 
       {askHouseholdName ? (
         <div className="mt-6">
@@ -369,12 +520,26 @@ export function RsvpForm({
         />
       </div>
 
+      {/*
+        The button says whose answer it sends. The main member answering for a
+        household of four and a cousin answering for themselves are pressing
+        two different buttons, and "Send our answer" was the old model's words
+        for both.
+      */}
       <Button type="submit" disabled={sending} className="mt-7 w-full text-base">
         {sending
           ? "Sending…"
-          : currentResponse
-            ? "Update our answer"
-            : "Send our answer"}
+          : asked.length > 1
+            ? currentResponse
+              ? "Update these answers"
+              : "Send these answers"
+            : perMember
+              ? currentResponse
+                ? "Update my answer"
+                : "Send my answer"
+              : currentResponse
+                ? "Update our answer"
+                : "Send our answer"}
       </Button>
       {/*
         The button's own words change to "Sending…", which a screen-reader user
@@ -382,7 +547,11 @@ export function RsvpForm({
         not an announcement. This is.
       */}
       <span role="status" aria-live="polite" className="sr-only">
-        {sending ? "Sending your household's answer." : ""}
+        {sending
+          ? asked.length > 1
+            ? "Sending your household's answers."
+            : "Sending your answer."
+          : ""}
       </span>
     </form>
   );

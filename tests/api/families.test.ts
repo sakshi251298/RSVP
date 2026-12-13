@@ -13,7 +13,7 @@ import {
 import { POST as submitRsvp } from "@/app/api/v1/public/invitations/[token]/rsvp/route";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { rsvpAttendees } from "@/db/schema";
+import { rsvpAttendance, rsvps } from "@/db/schema";
 import { callJson } from "../helpers/call";
 import {
   createUser,
@@ -328,10 +328,12 @@ describe("DELETE /api/v1/families/{id}/members/{memberId} — removing vs retiri
     const host = await createUser();
     const event = await createEvent(host.id);
     const { responseToken } = await createInvitation(event.id, family.id);
+    // Ravi answers for himself. That row *is* his answer, so deleting him
+    // outright would cascade it away and drop the host's headcount by one.
     await callJson(submitRsvp, {
       url: `/api/v1/public/invitations/${responseToken}/rsvp`,
       params: { token: responseToken },
-      json: { status: "YES", partySize: 2, attendeeNames: ["Ravi Patel", "Asha Patel"] },
+      json: { attendance: [{ memberId: member.id, status: "YES" }] },
       ip: "203.0.113.20",
     });
 
@@ -369,9 +371,10 @@ describe("DELETE /api/v1/families/{id}/members/{memberId} — removing vs retiri
     const submitted = await callJson(submitRsvp, {
       url: `/api/v1/public/invitations/${responseToken}/rsvp`,
       params: { token: responseToken },
-      json: { status: "YES", partySize: 1, attendeeNames: ["Ravi Patel"] },
+      json: { attendance: [{ memberId: member.id, status: "YES" }] },
       ip: "203.0.113.21",
     });
+    expect(submitted.status).toBeLessThan(300);
 
     await callJson(deleteMember, {
       url: `/api/v1/families/${family.id}/members/${member.id}`,
@@ -380,11 +383,46 @@ describe("DELETE /api/v1/families/{id}/members/{memberId} — removing vs retiri
       token: user.token,
     });
 
-    const attendees = await getDb()
-      .select({ name: rsvpAttendees.name })
-      .from(rsvpAttendees)
-      .where(eq(rsvpAttendees.rsvpId, submitted.body.id));
-    expect(attendees.map((a) => a.name)).toEqual(["Ravi Patel"]);
+    /*
+      The answer survives the retirement, which is the whole point of retiring
+      rather than deleting: the host was told "1 attending: Ravi Patel" and
+      that must stay true afterwards. Since KAN-44 the record is Ravi's own
+      attendance row, which cascades on a hard delete and so must not see one.
+    */
+    const attendance = await getDb()
+      .select({ status: rsvpAttendance.status })
+      .from(rsvpAttendance)
+      .where(eq(rsvpAttendance.familyMemberId, member.id));
+    expect(attendance.map((a) => a.status)).toEqual(["YES"]);
+
+    const [row] = await getDb()
+      .select({ status: rsvps.status })
+      .from(rsvps)
+      .where(eq(rsvps.id, submitted.body.id));
+    expect(row.status).toBe("YES");
+  });
+
+  /**
+   * The other half of the rule, unchanged: a member nobody has ever counted is
+   * a mistake in the list, and a mistake is deleted.
+   */
+  it("still deletes a member no answer anywhere references", async () => {
+    const { user, family } = await household();
+    const { body: member } = await addMemberTo(user, family.id, {
+      name: "Dev Patel",
+    });
+
+    const host = await createUser();
+    const event = await createEvent(host.id);
+    await createInvitation(event.id, family.id);
+
+    const { body } = await callJson(deleteMember, {
+      url: `/api/v1/families/${family.id}/members/${member.id}`,
+      params: { id: family.id, memberId: member.id },
+      method: "DELETE",
+      token: user.token,
+    });
+    expect(body.outcome).toBe("DELETED");
   });
 
   it("can mark a member inactive explicitly, without removing them", async () => {

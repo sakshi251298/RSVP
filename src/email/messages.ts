@@ -5,11 +5,12 @@ import type { EmailMessage } from "@/email/port";
 /**
  * The two messages one invitation produces.
  *
- * They say the same thing about the event and differ in exactly one way: what
- * the recipient can do with the link inside. That difference is the whole of
- * the owner-only rule as the guest experiences it, so the two builders live
- * side by side where the difference is visible, rather than one template with a
- * flag deciding which token to interpolate.
+ * Everybody in the household now gets a link that can answer — the point of
+ * KAN-43, since the host used to get the only one. They differ in exactly one
+ * way: what the recipient can answer *for*. The main member may answer for
+ * everyone or for themselves; everybody else answers for themselves alone. So
+ * the two builders live side by side where the difference is visible, rather
+ * than one template with a flag deciding what the sentence says.
  *
  * Pure functions: a token in, a message out. No database, no clock, no sender.
  */
@@ -102,10 +103,11 @@ function eventLine(ctx: InvitationEmailContext): string {
 }
 
 /**
- * The owner's message. The link inside is the response credential: opening it
- * shows the invitation *and* answers for the household.
+ * The main member's message. The link inside is their own response credential,
+ * and theirs reaches the whole household: they may answer for everyone in one
+ * go, or only for themselves.
  */
-export function ownerInvitationEmail(
+export function primaryMemberInvitationEmail(
   to: string,
   responseToken: string,
   ctx: InvitationEmailContext,
@@ -119,31 +121,37 @@ export function ownerInvitationEmail(
       "",
       eventLine(ctx),
       "",
-      `You answer for your household. Open this link to reply, and to change`,
-      `your answer later:`,
+      `Open this link to reply, and to change your answer later:`,
       link,
       "",
-      `Everyone else in ${ctx.householdName} has been sent the invitation too,`,
-      `so they can see the details and your answer.`,
+      `You can answer for everyone in ${ctx.householdName} at once, or just for`,
+      `yourself. Everyone else has a link of their own and can change their own`,
+      `answer — the most recent answer for each person is the one that counts.`,
+      "",
+      `This link is yours. Anyone who has it can answer for your whole`,
+      `household, so please don't forward it.`,
     ].join("\n"),
   };
 }
 
 /**
- * Every other member's message. It carries the household's **view** link and
- * nothing else — no response token, in the body or anywhere near it. A member
- * holding one could overwrite the household's answer, which is the precise
- * failure the owner-only rule exists to prevent.
+ * Every other member's message. It carries that member's **own** response
+ * credential: they answer for themselves and for nobody else.
+ *
+ * This is the message the defect was about. It used to carry the household's
+ * view link and no credential at all, because the one credential had gone to
+ * `families.owner_id` — the host, when a host builds households for their
+ * guests. The guest could not answer their own invitation.
  */
 export function memberInvitationEmail(
   to: string,
-  invitationToken: string,
-  ctx: InvitationEmailContext & { ownerLabel: string | null },
+  responseToken: string,
+  ctx: InvitationEmailContext & { primaryLabel: string | null },
 ): EmailMessage {
-  const link = appLink(`/invite/${encodeURIComponent(invitationToken)}`);
-  const whoAnswers = ctx.ownerLabel
-    ? `${ctx.ownerLabel} answers for your household.`
-    : `The person who set up your household answers for it.`;
+  const link = appLink(`/invite/${encodeURIComponent(responseToken)}`);
+  const whoElse = ctx.primaryLabel
+    ? `${ctx.primaryLabel} can also answer for the whole household,`
+    : `The first person in your household can also answer for everyone,`;
   return {
     to,
     subject: `You're invited: ${ctx.eventTitle}`,
@@ -152,10 +160,15 @@ export function memberInvitationEmail(
       "",
       eventLine(ctx),
       "",
-      `See the details here:`,
+      `Open this link to say whether you're coming, and to change your answer`,
+      `later:`,
       link,
       "",
-      `${whoAnswers} You'll see the answer on this page once it's given.`,
+      `It answers for you and nobody else. ${whoElse}`,
+      `including you — if they do, you can still change your own answer here,`,
+      `and yours is the one that counts.`,
+      "",
+      `This link is yours. Please don't forward it.`,
     ].join("\n"),
   };
 }
@@ -163,12 +176,10 @@ export function memberInvitationEmail(
 /**
  * The automatic reminder, 72 hours out.
  *
- * Two builders again, for the same reason as the invitation: the owner's
- * message carries the response credential and nobody else's may. A reminder is
- * precisely when a household reconsiders, so the link that can change the
- * answer is worth having in the owner's copy — and worth keeping out of
- * everyone else's, since a member holding it could overwrite the household's
- * answer.
+ * Two builders again, for the same reason as the invitation: a reminder is
+ * precisely when somebody reconsiders, so every member's copy carries the link
+ * that can change *their* answer, and the main member's says that theirs can
+ * change everyone's.
  *
  * The time is rendered in the **event's** zone and labelled with it. The
  * recipient may be reading in another zone entirely, and "Saturday at 6pm" is
@@ -185,6 +196,13 @@ export interface ReminderEmailContext {
   location: string | null;
   /** The household's answer as it stands, so the reminder can name it. */
   status: "YES" | "MAYBE";
+  /**
+   * This recipient's own answer, which since KAN-44 need not be the
+   * household's: "your household answered yes" to somebody who personally said
+   * maybe is the old conflation in a sentence. Null when they have not
+   * answered at all.
+   */
+  ownStatus: "YES" | "NO" | "MAYBE" | null;
 }
 
 function whenLine(ctx: ReminderEmailContext): string {
@@ -192,6 +210,8 @@ function whenLine(ctx: ReminderEmailContext): string {
   const zone = timeZoneAbbreviation(ctx.startsAt, ctx.timezone);
   return `When: ${when} (${zone})`;
 }
+
+const WORD = { YES: "yes", NO: "no", MAYBE: "maybe" } as const;
 
 function reminderBody(ctx: ReminderEmailContext): string[] {
   const subject = ctx.hostName
@@ -204,13 +224,18 @@ function reminderBody(ctx: ReminderEmailContext): string[] {
     "",
     whenLine(ctx),
     ...(ctx.location ? [`Where: ${ctx.location}`] : []),
-    `Your household (${ctx.householdName}) answered ${ctx.status === "YES" ? "yes" : "maybe"}.`,
+    // The recipient's own answer first, because it is the one they can act on.
+    // The household's is context, and saying only the household's to somebody
+    // whose own answer differs is the conflation KAN-43 removed.
+    ctx.ownStatus === null
+      ? `You have not said whether you're coming. Your household (${ctx.householdName}) answered ${WORD[ctx.status]}.`
+      : `You answered ${WORD[ctx.ownStatus]}. Your household (${ctx.householdName}) answered ${WORD[ctx.status]}.`,
     "",
   ];
 }
 
-/** The owner's reminder: the link inside can still change the answer. */
-export function ownerReminderEmail(
+/** The main member's reminder: their link can still change anybody's answer. */
+export function primaryMemberReminderEmail(
   to: string,
   responseToken: string,
   ctx: ReminderEmailContext,
@@ -221,22 +246,26 @@ export function ownerReminderEmail(
     subject: `Reminder: ${ctx.eventTitle} is in three days`,
     text: [
       ...reminderBody(ctx),
-      `If anything has changed, you can change your answer here:`,
+      `If anything has changed, you can update your household's answers here:`,
       link,
     ].join("\n"),
   };
 }
 
-/** Every other member's reminder: the household's view link, and nothing more. */
+/** Every other member's reminder: their own link, for their own answer. */
 export function memberReminderEmail(
   to: string,
-  invitationToken: string,
+  responseToken: string,
   ctx: ReminderEmailContext,
 ): EmailMessage {
-  const link = appLink(`/invite/${encodeURIComponent(invitationToken)}`);
+  const link = appLink(`/invite/${encodeURIComponent(responseToken)}`);
   return {
     to,
     subject: `Reminder: ${ctx.eventTitle} is in three days`,
-    text: [...reminderBody(ctx), `The details are here:`, link].join("\n"),
+    text: [
+      ...reminderBody(ctx),
+      `If anything has changed, you can change your own answer here:`,
+      link,
+    ].join("\n"),
   };
 }

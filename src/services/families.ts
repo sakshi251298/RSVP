@@ -5,6 +5,7 @@ import {
   familyMembers,
   invitations,
   events,
+  rsvpAttendance,
   rsvpAttendees,
   rsvps,
 } from "@/db/schema";
@@ -32,6 +33,12 @@ export interface MemberView {
   phone: string | null;
   relationship: string | null;
   isActive: boolean;
+  /**
+   * The household's main member: the one whose response credential may set
+   * every member's attendance. Exactly one per household, enforced by a partial
+   * unique index.
+   */
+  isPrimary: boolean;
 }
 
 export interface FamilyView {
@@ -60,6 +67,7 @@ const toMemberView = (m: MemberRow): MemberView => ({
   phone: m.phone,
   relationship: m.relationship,
   isActive: m.isActive,
+  isPrimary: m.isPrimary,
 });
 
 function toFamilyView(family: FamilyRow, members: MemberRow[]): FamilyView {
@@ -217,6 +225,26 @@ export async function deleteFamily(
   return { ok: true, value: { id: familyId } };
 }
 
+/**
+ * Add somebody to a household.
+ *
+ * **The first member added is the household's main member**, which for a
+ * quick-added household is the only member. That is the whole default: the main
+ * member's credential may set every member's attendance, so somebody has to
+ * hold it, and the first person the host names is the best guess available
+ * without asking. The host can move it afterwards, and moving it reissues no
+ * links — the scope is read off this flag when a credential is resolved.
+ *
+ * "First" means first *that still counts*: a household whose only member has
+ * been retired has no main member, and the next person added becomes one.
+ *
+ * The claim is a second statement rather than a value in the insert, and it is
+ * allowed to lose. Deciding the flag from a read would mean two members added
+ * at the same instant both computing `true`, and the partial unique index
+ * turning the second one's insert — the member themselves — into a failure.
+ * Claiming afterwards, with the conflict swallowed, means the loser is simply
+ * not the main member, which is the right answer and not an error.
+ */
 export async function addMember(
   familyId: string,
   ownerId: string,
@@ -236,7 +264,41 @@ export async function addMember(
     })
     .returning();
 
-  return { ok: true, value: toMemberView(member) };
+  const claimed = await claimMainMember(familyId, member.id);
+
+  return { ok: true, value: toMemberView({ ...member, isPrimary: claimed }) };
+}
+
+/**
+ * Make this member the household's main member if nobody holds it, and say
+ * whether that happened. A unique violation means somebody else got there
+ * first, which is a decided outcome rather than a fault.
+ */
+async function claimMainMember(
+  familyId: string,
+  memberId: string,
+): Promise<boolean> {
+  try {
+    const updated = await getDb()
+      .update(familyMembers)
+      .set({ isPrimary: true })
+      .where(
+        and(
+          eq(familyMembers.id, memberId),
+          sql`not exists (
+            select 1 from ${familyMembers} existing
+             where existing.family_id = ${familyId}
+               and existing.is_primary
+               and existing.is_active
+          )`,
+        ),
+      )
+      .returning({ id: familyMembers.id });
+    return updated.length > 0;
+  } catch (error) {
+    if ((error as { code?: string }).code === "23505") return false;
+    throw error;
+  }
 }
 
 /** A member reachable only through a family the caller owns. */
@@ -294,10 +356,19 @@ export type RemoveMemberOutcome =
  * they stop counting toward future invitations and stay intelligible in past
  * ones.
  *
- * "Referenced by an RSVP" is decided on `rsvp_attendees.family_member_id`,
- * which the submit path populates from the answering household's active
- * members. It is identity, not spelling, and both directions of that matter in
- * a product about families:
+ * "Referenced by an RSVP" is decided on two things since KAN-44, and the first
+ * is now the usual one:
+ *
+ *   - an **`rsvp_attendance`** row, which *is* this member's own answer to an
+ *     event. Hard-deleting the member would cascade that answer away and the
+ *     host's headcount would quietly drop by one, with no record of whose
+ *     answer went missing.
+ *   - **`rsvp_attendees.family_member_id`**, which the party-size path
+ *     populates from the answering household's active members. It is still the
+ *     record for unlisted guests and for answers given before this ticket.
+ *
+ * Both are identity, not spelling, and both directions of that matter in a
+ * product about families:
  *
  *   - two members called "Ravi Patel" are the normal case, not a corner one,
  *     and deleting the namesake the RSVP never counted must not retire the one
@@ -321,7 +392,13 @@ export async function removeMember(
   const member = await ownedMember(familyId, memberId, ownerId);
   if (!member) return { ok: false, reason: "NOT_FOUND" };
 
-  const referenced = await getDb()
+  const answered = await getDb()
+    .select({ id: rsvpAttendance.id })
+    .from(rsvpAttendance)
+    .where(eq(rsvpAttendance.familyMemberId, memberId))
+    .limit(1);
+
+  const referenced = answered.length > 0 ? answered : await getDb()
     .select({ id: rsvpAttendees.id })
     .from(rsvpAttendees)
     .innerJoin(rsvps, eq(rsvps.id, rsvpAttendees.rsvpId))

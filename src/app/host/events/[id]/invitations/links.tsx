@@ -11,19 +11,20 @@ import { CopyLink } from "./copy-link";
  *
  *   - the **household view link** lets any member of the household read the
  *     invitation. It cannot answer.
- *   - the **response link** is the credential that answers for the household,
- *     and whoever holds it can overwrite whatever anybody else said.
+ *   - a **response link** is one person's credential. Everybody in the
+ *     household has one; the main member's answers for all of them.
  *
- * Because the two URLs are indistinguishable by eye, nothing here relies on the
+ * Because the URLs are indistinguishable by eye, nothing here relies on the
  * host recognising one. Each gets its own heading, its own explicit statement
- * of who it is for, and a copy button whose accessible name says which link and
- * which household — so a host copying in a hurry, or by voice, or through a
- * screen reader, cannot pick up the wrong one believing it is the other.
+ * of who it is for, and a copy button whose accessible name says which link,
+ * whose, and which household — so a host copying in a hurry, or by voice, or
+ * through a screen reader, cannot pick up the wrong one believing it is
+ * another.
  *
- * The response link additionally wears a warning tone and says what happens if
- * it reaches the wrong person. A host who sends the response link to all six
- * relatives has handed six people the power to overwrite each other, and they
- * will not find that out until the answers start changing.
+ * Every response link wears a warning tone and names the person it belongs to.
+ * A host who sends one person's link to all six relatives has handed six people
+ * the power to answer in that person's name, and they will not find that out
+ * until the answers start changing.
  *
  * No colour is named here. The tokens come from `globals.css`, which is the
  * only file in the app allowed to hold a literal.
@@ -85,29 +86,51 @@ export function ViewLink({
   );
 }
 
-/** The owner's response credential. Deliberately not the same token. */
+/**
+ * One member's own response credential.
+ *
+ * There is one of these per person now, not one per household. The main
+ * member's answers for everybody in it; everybody else's answers for
+ * themselves. Both are credentials, so both wear the warning tone — what
+ * differs is how much a forward costs, not whether it costs anything.
+ */
 export function ResponseLink({
   token,
   household,
+  person,
+  scope,
   sentTo,
 }: {
   token: string;
   household: string;
+  person: string;
+  scope: "HOUSEHOLD" | "SELF";
   sentTo: string | null;
 }) {
+  const answersFor =
+    scope === "HOUSEHOLD"
+      ? `It answers for everyone in this household.`
+      : `It answers for ${person} and nobody else.`;
   return (
     <LinkBlock
       tone="caution"
-      heading="Response link — one person only"
-      audience={
-        sentTo
-          ? `Emailed to ${sentTo}. This is the link that answers for the household.`
-          : "This is the link that answers for the household."
+      heading={`Response link — ${person}`}
+      audience={sentTo ? `Emailed to ${sentTo}. ${answersFor}` : answersFor}
+      caution={
+        scope === "HOUSEHOLD"
+          ? "Send it to this person only: anyone who has it can answer for the whole household."
+          : "Send it to this person only: anyone who has it can answer in their name."
       }
-      caution="Do not share it with the rest of the household: anyone who has it can change or overwrite the household's answer."
       path={`/invite/${token}`}
+      /*
+        The visible words stay short and the accessible name carries whose link
+        it is: "Copy response link for Ravi in The Patels". `copyLabel` must be
+        a prefix of that name (SC 2.5.3), so the person goes in `forWhom`
+        rather than into both — "for Ravi for The Patels" is what putting them
+        in both produced, and a screen reader reads it exactly that way.
+      */
       copyLabel="Copy response link"
-      forWhom={household}
+      forWhom={`${person} in ${household}`}
     />
   );
 }

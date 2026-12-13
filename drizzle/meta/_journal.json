@@ -71,6 +71,13 @@
       "when": 1796665341765,
       "tag": "0009_safe_roxanne_simpson",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797129646093,
+      "tag": "0010_elite_hellcat",
+      "breakpoints": true
     }
   ]
 }

@@ -153,26 +153,40 @@ describe("when the provider refuses one address", () => {
     expect(failed.retryable).toBe(true);
   });
 
-  it("reports the owner's own failed message, so nobody thinks the household can answer", async () => {
-    // The owner is not a listed member here, so their message is the one the
-    // fan-out sends last — and it is the only one carrying the credential that
-    // answers. Losing it silently would leave an invitation nobody can respond
-    // to and a host who believes it went out.
+  /**
+   * This test used to be about the *owner's* message, because the owner held
+   * the household's one credential. That was the defect: when a host builds
+   * households for their guests the owner is the host, so the credential never
+   * reached anybody invited.
+   *
+   * The failure that matters now is a member's own message, which is the only
+   * thing that can answer in that member's name. Losing it silently leaves a
+   * guest who cannot reply and a host who believes the invitation went out.
+   */
+  it("reports a member's failed message, so nobody thinks that person can answer", async () => {
     const { user, event, family } = await household([
       { name: "Asha", email: "asha@example.test" },
+      { name: "Ravi", email: "ravi@example.test" },
     ]);
     setEmailSender(
-      new PartlyBrokenSender((m) => (m.to === user.email ? rejected(m.to, true) : undefined)),
+      new PartlyBrokenSender((m) =>
+        m.to === "asha@example.test" ? rejected(m.to, true) : undefined,
+      ),
     );
 
     const { status, body } = await invite(user, event.id, family.id);
 
     expect(status).toBe(201);
-    expect(body.delivery.responseLinkSentTo).toBeNull();
+    // Asha is the household's main member, so hers was the credential that
+    // could have answered for everybody — and it is reported as not sent.
+    expect(body.delivery.responseLinksSentTo).toEqual(["ravi@example.test"]);
     const failed = body.delivery.skipped.find(
       (s: { reason: string }) => s.reason === "SEND_FAILED",
     );
     expect(failed).toBeDefined();
-    expect(failed.email).toBe(user.email);
+    expect(failed.email).toBe("asha@example.test");
+    // And the host is told nothing about their own address, because nothing
+    // was ever sent there.
+    expect(JSON.stringify(body.delivery)).not.toContain(user.email);
   });
 });

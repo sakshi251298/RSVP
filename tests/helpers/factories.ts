@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { issueMemberCredentials } from "@/services/member-credentials";
 import {
   users,
   sessions,
@@ -9,9 +11,11 @@ import {
   invitations,
   rsvpTokens,
   rsvps,
+  rsvpAttendance,
   type UserRole,
 } from "@/db/schema";
 import { deriveToken, generateToken, hashToken } from "@/lib/tokens";
+import { householdStatus } from "@/domain/headcount";
 
 /**
  * Factories insert real rows through the real client. Nothing here is a stub:
@@ -136,6 +140,20 @@ export async function createEvent(
   return event;
 }
 
+/**
+ * An invitation, with the credentials the real invite path issues alongside it.
+ *
+ * `token` admits the bearer to **view**. The things that can answer are
+ * per-member since KAN-44, so the factory mints one credential per active
+ * member exactly as `inviteFamily` does — a test that conflated the view link
+ * with a credential would pass here and fail against the API.
+ *
+ * `responseToken` is the credential that may answer **for the household**: the
+ * main member's for a listed household, and the household's own for an ad-hoc
+ * one, which has no members. It is null for a household nobody is in yet,
+ * because there is nobody to hold one. Nothing is stored — every token is
+ * derived, as the services derive them, so the factory cannot drift.
+ */
 export async function createInvitation(
   eventId: string,
   familyId: string,
@@ -156,23 +174,58 @@ export async function createInvitation(
     })
     .returning();
 
-  // The real invite path issues a response token with the invitation, so the
-  // factory does too: `token` admits the bearer to view, `responseToken`
-  // authorizes the owner's answer. A test that conflates them would pass here
-  // and fail against the API. Neither is stored — both are derived, as the
-  // services derive them, so the factory cannot drift from the real path.
-  const responseTokenId = randomUUID();
-  const responseToken = deriveToken("rsvp", responseTokenId, 1);
-  await getDb().insert(rsvpTokens).values({
-    id: responseTokenId,
-    invitationId: invitation.id,
-    tokenVersion: 1,
-    tokenHash: hashToken(responseToken),
-  });
+  const memberLinks = await issueMemberCredentials(invitation.id, familyId);
 
-  return { invitation, token, responseToken };
+  /**
+   * Only an **ad-hoc** household gets the household-level credential, because
+   * only an ad-hoc household has nobody to attend: the answer is a number and
+   * the credential is the household's.
+   *
+   * A listed household nobody is in yet gets nothing, and `responseToken` is
+   * null. That is the real rule and not a gap in the factory — there is no
+   * member to send a link to, and the host does not get one in their place.
+   * A test that needs an answer needs a member.
+   */
+  let householdToken: string | null = null;
+  const [family] = await getDb()
+    .select({ isAdHoc: families.isAdHoc })
+    .from(families)
+    .where(eq(families.id, familyId))
+    .limit(1);
+  if (family?.isAdHoc) {
+    const householdTokenId = randomUUID();
+    householdToken = deriveToken("rsvp", householdTokenId, 1);
+    await getDb().insert(rsvpTokens).values({
+      id: householdTokenId,
+      invitationId: invitation.id,
+      tokenVersion: 1,
+      tokenHash: hashToken(householdToken),
+    });
+  }
+
+  const primary = memberLinks.find((m) => m.isPrimary) ?? memberLinks[0];
+
+  return {
+    invitation,
+    token,
+    memberLinks,
+    /** By member id, for a test that needs one particular person's link. */
+    linkFor: (memberId: string) =>
+      memberLinks.find((m) => m.memberId === memberId)?.responseToken ?? null,
+    responseToken: primary?.responseToken ?? householdToken,
+  };
 }
 
+/**
+ * A member of a household, created the way `addMember` creates one — including
+ * the rule that matters most here: **the first member added is the household's
+ * main member**, and is therefore the one whose credential can answer for the
+ * rest. A factory that left every member ordinary would make the whole suite's
+ * authority assertions prove less than they appear to.
+ *
+ * `isPrimary` is a claim a test makes out loud when it wants a different
+ * arrangement than "first one added".
+ */
 export async function createFamilyMember(
   familyId: string,
   overrides: {
@@ -188,8 +241,24 @@ export async function createFamilyMember(
      * staging an event, an invitation and an answer to get there.
      */
     isActive?: boolean;
+    isPrimary?: boolean;
   } = {},
 ) {
+  const primary =
+    overrides.isPrimary ??
+    (
+      await getDb()
+        .select({ id: familyMembers.id })
+        .from(familyMembers)
+        .where(
+          and(
+            eq(familyMembers.familyId, familyId),
+            eq(familyMembers.isPrimary, true),
+          ),
+        )
+        .limit(1)
+    ).length === 0;
+
   const [member] = await getDb()
     .insert(familyMembers)
     .values({
@@ -199,6 +268,7 @@ export async function createFamilyMember(
       relationship: overrides.relationship ?? null,
       phone: overrides.phone ?? null,
       isActive: overrides.isActive ?? true,
+      isPrimary: primary,
     })
     .returning();
   return member;
@@ -213,21 +283,64 @@ export async function createFamilyMember(
  * going through the endpoint for each one would drag a deadline, a rate limiter
  * and a response token into a test about who gets reminded.
  */
+/**
+ * A household's answer, in either shape.
+ *
+ * Pass `attendance` and the row is a **listed household's**: `PER_MEMBER`, no
+ * party size, one `rsvp_attendance` row per person, and the envelope's status
+ * derived from them exactly as the write path derives it. Leave it out and the
+ * row is an unlisted guest's: `PARTY_SIZE`, with a number.
+ *
+ * The distinction is not cosmetic. A listed household carrying a party size and
+ * no attendance rows cannot happen in production, and a test that staged one
+ * would be asserting against a state the product does not reach.
+ */
 export async function createRsvp(
   eventId: string,
   familyId: string,
   invitationId: string,
-  overrides: { status?: "YES" | "NO" | "MAYBE"; partySize?: number | null } = {},
+  overrides: {
+    status?: "YES" | "NO" | "MAYBE";
+    partySize?: number | null;
+    attendance?: { memberId: string; status: "YES" | "NO" | "MAYBE" }[];
+  } = {},
 ) {
+  const perMember = overrides.attendance;
+  const derived = perMember
+    ? (householdStatus({
+        shape: "PER_MEMBER",
+        attendance: perMember.map((a) => a.status),
+      }) ?? "NO")
+    : (overrides.status ?? "YES");
+
   const [rsvp] = await getDb()
     .insert(rsvps)
     .values({
       eventId,
       familyId,
       invitationId,
-      status: overrides.status ?? "YES",
-      partySize: overrides.partySize === undefined ? 2 : overrides.partySize,
+      status: overrides.status ?? derived,
+      answerShape: perMember ? "PER_MEMBER" : "PARTY_SIZE",
+      partySize: perMember
+        ? null
+        : overrides.partySize === undefined
+          ? 2
+          : overrides.partySize,
     })
     .returning();
+
+  if (perMember && perMember.length > 0) {
+    await getDb()
+      .insert(rsvpAttendance)
+      .values(
+        perMember.map((answer) => ({
+          eventId,
+          familyMemberId: answer.memberId,
+          rsvpId: rsvp.id,
+          status: answer.status,
+        })),
+      );
+  }
+
   return rsvp;
 }

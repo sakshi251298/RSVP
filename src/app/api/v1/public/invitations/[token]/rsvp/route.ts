@@ -6,13 +6,36 @@ import { RSVP_STATUSES } from "@/db/schema";
 
 export const dynamic = "force-dynamic";
 
-const bodySchema = z.object({
-  status: z.enum(RSVP_STATUSES),
-  partySize: z.number().int().min(0).nullish(),
-  message: z.string().max(2000).nullish(),
-  attendeeNames: z.array(z.string().min(1).max(200)).max(100).optional(),
-  householdName: z.string().min(1).max(200).nullish(),
-});
+/**
+ * Both answer shapes, in one body.
+ *
+ * `status` alone is what a one-question form sends: for a member it means
+ * "about me", for an unlisted guest it is their household's answer. `attendance`
+ * is the explicit per-person list, which only a member's credential may send
+ * and only a main member may use to name anybody else. At least one of the two
+ * has to be present — which shape is acceptable depends on the credential, and
+ * the credential is not known here.
+ */
+const bodySchema = z
+  .object({
+    status: z.enum(RSVP_STATUSES).optional(),
+    attendance: z
+      .array(
+        z.object({
+          memberId: z.string().uuid(),
+          status: z.enum(RSVP_STATUSES),
+        }),
+      )
+      .max(100)
+      .optional(),
+    partySize: z.number().int().min(0).nullish(),
+    message: z.string().max(2000).nullish(),
+    attendeeNames: z.array(z.string().min(1).max(200)).max(100).optional(),
+    householdName: z.string().min(1).max(200).nullish(),
+  })
+  .refine((body) => body.status !== undefined || body.attendance !== undefined, {
+    message: "Send a status, per-person attendance, or both.",
+  });
 
 /**
  * Thin by design: parse, call the service, map the result to a response. The
@@ -62,12 +85,15 @@ export async function POST(
   if (!result.ok) {
     if (result.reason === "INVITATION_NOT_FOUND") return notFound("Invitation");
     /**
-     * 403, not 404: the link is real, and its holder may read the invitation
-     * with it. What they may not do is answer for the household — that power
-     * is the owner's response token alone, and saying so plainly is better
-     * than pretending the link is broken.
+     * 403, not 404, for the two refusals about *authority*. Both links are
+     * real and both holders may read with them; what they may not do is write
+     * this particular thing, and saying so plainly is better than pretending
+     * the link is broken.
      */
-    if (result.reason === "VIEW_LINK_CANNOT_SUBMIT") {
+    if (
+      result.reason === "VIEW_LINK_CANNOT_SUBMIT" ||
+      result.reason === "CANNOT_ANSWER_FOR_OTHERS"
+    ) {
       return error(403, result.reason, result.message);
     }
     /**
@@ -83,9 +109,11 @@ export async function POST(
   return json({
     id: result.rsvp.id,
     status: result.rsvp.status,
+    answerShape: result.rsvp.answerShape,
     partySize: result.rsvp.partySize,
     message: result.rsvp.message,
     attendees: result.attendees,
+    attendance: result.attendance,
     responseToken: result.responseToken,
     updatedAt: result.rsvp.updatedAt,
   });

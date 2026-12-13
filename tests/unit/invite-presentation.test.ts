@@ -5,6 +5,7 @@ import { eventAccent } from "@/app/invite/[token]/accent";
 import {
   createUser,
   createFamily,
+  createFamilyMember,
   createEvent,
   createInvitation,
 } from "../helpers/factories";
@@ -29,6 +30,9 @@ async function invited(overrides: Parameters<typeof createEvent>[1] = {}) {
     ...overrides,
   });
   const family = await createFamily(guest.id, { name: "The Patels" });
+  // A listed household with nobody in it has nobody to hold a response link,
+  // so these pages are rendered through a real member's credential.
+  await createFamilyMember(family.id, { name: "Asha" });
   const { token, responseToken } = await createInvitation(event.id, family.id);
   return { event, token, responseToken };
 }
