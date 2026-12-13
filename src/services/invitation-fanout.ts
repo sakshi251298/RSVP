@@ -1,22 +1,30 @@
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { familyMembers, families, users } from "@/db/schema";
+import { familyMembers, users } from "@/db/schema";
 import { EmailSendError, getEmailSender } from "@/email";
-import { memberInvitationEmail, ownerInvitationEmail } from "@/email/messages";
+import {
+  memberInvitationEmail,
+  primaryMemberInvitationEmail,
+} from "@/email/messages";
 import type { EmailMessage } from "@/email/port";
+import type { MemberCredential } from "@/services/member-credentials";
 
 /**
  * The family fan-out: one invitation, a message to everyone in the household.
  *
- * The rule the whole module is arranged around: **only the owner may answer**,
- * so only the owner's message may contain the response token. Every other
- * member is sent the view-only invitation link. Putting the response link in
- * every member's message would hand each of them the power to overwrite the
- * others' answer — exactly the failure the owner-only rule exists to prevent.
+ * The rule the whole module is arranged around, and it is the opposite of the
+ * rule it used to be: **everybody in the household gets a credential that can
+ * answer, and the host gets none.** What differs between them is scope — the
+ * main member's answers for the whole household, everybody else's for
+ * themselves — and that is resolved from `is_primary` where the credentials are
+ * minted, not here.
  *
- * The two message kinds are therefore built by two different functions from two
- * different tokens, and the only place the response token is read is the single
- * branch below that addresses the owner.
+ * It used to send the response link to `families.owner_id`'s address and
+ * everybody else a view-only link. `owner_id` is whoever *created* the
+ * household, which when a host builds households for their guests is the host,
+ * so inviting The Patels sent the host the only link that could answer and
+ * every Patel a link that could only look. That is the defect KAN-43 opens
+ * with, and the owner's address is no longer read in this file at all.
  *
  * A member without an email address is **skipped and reported**, never silently
  * dropped: the host sees the gap and can go and ask for an address. The same is
@@ -25,14 +33,18 @@ import type { EmailMessage } from "@/email/port";
  * and whether trying again could help.
  */
 
-export type FanOutLink = "RESPONSE" | "INVITATION";
+/**
+ * What the credential in the message can answer for. Named for the scope rather
+ * than for the link, because every link in this fan-out is a response link now
+ * and "RESPONSE vs INVITATION" no longer distinguishes anybody.
+ */
+export type FanOutLink = "RESPONSE_HOUSEHOLD" | "RESPONSE_SELF";
 
 export interface EmailedRecipient {
-  /** Null when the owner's account address is not also a household member. */
-  memberId: string | null;
+  memberId: string;
   name: string;
   email: string;
-  /** Which credential the message carried. Exactly one recipient gets RESPONSE. */
+  /** The scope of the credential the message carried. */
   link: FanOutLink;
 }
 
@@ -48,8 +60,7 @@ export interface EmailedRecipient {
 export type SkipReason = "NO_EMAIL" | "SEND_FAILED";
 
 export interface SkippedRecipient {
-  /** Null when the owner's account address is not also a household member. */
-  memberId: string | null;
+  memberId: string;
   name: string;
   reason: SkipReason;
   /** The address that was refused. Absent when there was none to try. */
@@ -65,8 +76,12 @@ export interface SkippedRecipient {
 export interface FanOutReport {
   emailed: EmailedRecipient[];
   skipped: SkippedRecipient[];
-  /** The address the response credential went to, or null if nobody holds one. */
-  responseLinkSentTo: string | null;
+  /**
+   * Every address now holding a credential that can answer. A list, not one
+   * address: there is no longer a single person who answers for the household,
+   * which is the whole change.
+   */
+  responseLinksSentTo: string[];
 }
 
 export interface FanOutInput {
@@ -76,7 +91,8 @@ export interface FanOutInput {
   familyId: string;
   familyName: string;
   invitationToken: string;
-  responseToken: string | null;
+  /** One credential per active member, as `issueMemberCredentials` returns them. */
+  memberLinks: MemberCredential[];
 }
 
 const normalise = (email: string) => email.trim().toLowerCase();
@@ -93,29 +109,11 @@ export async function fanOutInvitation(
 ): Promise<FanOutReport> {
   const db = getDb();
 
-  const [family] = await db
-    .select({ ownerId: families.ownerId })
-    .from(families)
-    .where(eq(families.id, input.familyId))
-    .limit(1);
-
   const [host] = await db
     .select({ displayName: users.displayName })
     .from(users)
     .where(eq(users.id, input.hostId))
     .limit(1);
-
-  // The owner is an account, not a household member row: a family's owner may
-  // or may not have listed themselves among its members.
-  const owner = family?.ownerId
-    ? (
-        await db
-          .select({ email: users.email, displayName: users.displayName })
-          .from(users)
-          .where(eq(users.id, family.ownerId))
-          .limit(1)
-      )[0]
-    : undefined;
 
   const members = await db
     .select({
@@ -132,19 +130,21 @@ export async function fanOutInvitation(
     )
     .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id));
 
+  const credentials = new Map(
+    input.memberLinks.map((link) => [link.memberId, link]),
+  );
+  const primary = input.memberLinks.find((link) => link.isPrimary) ?? null;
+
   const sender = getEmailSender();
   const context = {
     eventTitle: input.eventTitle,
     hostName: host?.displayName ?? null,
     householdName: input.familyName,
   };
-  const ownerEmail = owner?.email ? normalise(owner.email) : null;
-  const ownerLabel = owner?.displayName ?? null;
 
   const emailed: EmailedRecipient[] = [];
   const skipped: SkippedRecipient[] = [];
-  let responseLinkSentTo: string | null = null;
-  let ownerMessageSent = false;
+  const responseLinksSentTo: string[] = [];
 
   /**
    * Send one message and say whether it left.
@@ -161,7 +161,7 @@ export async function fanOutInvitation(
    */
   async function deliver(
     message: EmailMessage,
-    recipient: { memberId: string | null; name: string },
+    recipient: { memberId: string; name: string },
   ): Promise<boolean> {
     try {
       await sender.send(message);
@@ -185,72 +185,42 @@ export async function fanOutInvitation(
       continue;
     }
 
-    // This member *is* the owner, and a response token exists: they, and only
-    // they, get the credential that answers.
-    const isOwner = ownerEmail !== null && normalise(email) === ownerEmail;
-    if (isOwner && input.responseToken) {
-      const sent = await deliver(
-        ownerInvitationEmail(email, input.responseToken, {
-          ...context,
-          recipientName: member.name,
-        }),
-        { memberId: member.id, name: member.name },
-      );
-      // The owner's message is the one carrying the credential that answers.
-      // If it did not go, nobody holds it, and `responseLinkSentTo` must not
-      // claim otherwise — but the message was addressed, so it is not resent
-      // to the same owner from the fallback below either.
-      ownerMessageSent = true;
-      if (!sent) continue;
-      emailed.push({
-        memberId: member.id,
-        name: member.name,
-        email,
-        link: "RESPONSE",
-      });
-      responseLinkSentTo = email;
+    const credential = credentials.get(member.id);
+    /**
+     * An active member with no credential should not happen — `inviteFamily`
+     * mints them before this runs, idempotently, for every active member — so
+     * this is not a fallback to a view-only link. It is a reported gap: the
+     * host would otherwise see "all four were emailed" about somebody who was
+     * sent nothing they could answer with.
+     */
+    if (!credential) {
+      skipped.push({ memberId: member.id, name: member.name, reason: "NO_EMAIL" });
       continue;
     }
 
-    const sent = await deliver(
-      memberInvitationEmail(email, input.invitationToken, {
-        ...context,
-        recipientName: member.name,
-        ownerLabel,
-      }),
-      { memberId: member.id, name: member.name },
-    );
-    if (!sent) continue;
+    const message = credential.isPrimary
+      ? primaryMemberInvitationEmail(email, credential.responseToken, {
+          ...context,
+          recipientName: member.name,
+        })
+      : memberInvitationEmail(email, credential.responseToken, {
+          ...context,
+          recipientName: member.name,
+          primaryLabel: primary?.name ?? null,
+        });
+
+    if (!(await deliver(message, { memberId: member.id, name: member.name }))) {
+      continue;
+    }
+
     emailed.push({
       memberId: member.id,
       name: member.name,
       email,
-      link: "INVITATION",
+      link: credential.isPrimary ? "RESPONSE_HOUSEHOLD" : "RESPONSE_SELF",
     });
+    responseLinksSentTo.push(normalise(email));
   }
 
-  // The owner listed none of their own addresses among the members — common,
-  // since a household is a list of relatives, not of accounts. They still have
-  // to receive the credential, or nobody can answer for the household.
-  if (!ownerMessageSent && owner?.email && input.responseToken) {
-    const name = owner.displayName ?? owner.email;
-    const sent = await deliver(
-      ownerInvitationEmail(owner.email, input.responseToken, {
-        ...context,
-        recipientName: owner.displayName ?? "there",
-      }),
-      { memberId: null, name },
-    );
-    if (sent) {
-      emailed.push({
-        memberId: null,
-        name,
-        email: owner.email,
-        link: "RESPONSE",
-      });
-      responseLinkSentTo = owner.email;
-    }
-  }
-
-  return { emailed, skipped, responseLinkSentTo };
+  return { emailed, skipped, responseLinksSentTo };
 }

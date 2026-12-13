@@ -5,16 +5,19 @@ import {
   families,
   familyMembers,
   invitations,
-  rsvpTokens,
+  rsvpAttendance,
   rsvps,
   users,
   eventReminderSends,
   eventReminders,
 } from "@/db/schema";
 import { EmailSendError, getEmailSender } from "@/email";
-import { memberReminderEmail, ownerReminderEmail } from "@/email/messages";
+import {
+  memberReminderEmail,
+  primaryMemberReminderEmail,
+} from "@/email/messages";
 import type { EmailMessage } from "@/email/port";
-import { deriveToken } from "@/lib/tokens";
+import { memberCredentials } from "@/services/member-credentials";
 import {
   REMINDER_LEAD_DAYS,
   reminderDue,
@@ -64,18 +67,29 @@ export type ReminderSkipReason =
   | "ALREADY_SENT"
   /** The household's answer is no longer YES or MAYBE. */
   | "RSVP_CHANGED"
+  /**
+   * This person said no, in a household that is still coming. Reminding
+   * somebody who declined that they declined is noise, and since KAN-44 a
+   * household's yes no longer implies everybody in it is coming.
+   */
+  | "MEMBER_DECLINED"
   /** The host withdrew the household's invitation. */
   | "REVOKED";
 
 /** The answers a reminder is owed to. NO is not reminded; silence is not either. */
 const REMINDED_STATUSES = ["YES", "MAYBE"] as const;
 
+/**
+ * Which scope of credential the message carried. Everybody in a household gets
+ * one now; the main member's reaches the whole household.
+ */
+export type ReminderLink = "RESPONSE_HOUSEHOLD" | "RESPONSE_SELF";
+
 export interface RemindedRecipient {
   familyId: string;
   name: string;
   email: string;
-  /** Which link the message carried. Only the household's owner gets RESPONSE. */
-  link: "RESPONSE" | "INVITATION";
+  link: ReminderLink;
 }
 
 export interface SkippedReminder {
@@ -158,23 +172,8 @@ interface Recipient {
   householdName: string;
   name: string;
   email: string;
-  link: "RESPONSE" | "INVITATION";
+  link: ReminderLink;
   message: EmailMessage;
-}
-
-/**
- * The household's current response token, derived rather than stored — the
- * same rule as everywhere else: the token is never written down, so a database
- * dump without TOKEN_SECRET yields no working link.
- */
-async function activeResponseToken(invitationId: string): Promise<string | null> {
-  const [row] = await getDb()
-    .select({ id: rsvpTokens.id, version: rsvpTokens.tokenVersion })
-    .from(rsvpTokens)
-    .where(and(eq(rsvpTokens.invitationId, invitationId), isNull(rsvpTokens.revokedAt)))
-    .orderBy(asc(rsvpTokens.createdAt))
-    .limit(1);
-  return row ? deriveToken("rsvp", row.id, row.version) : null;
 }
 
 /**
@@ -195,15 +194,11 @@ async function recipientsFor(
       familyId: families.id,
       householdName: families.name,
       invitationId: invitations.id,
-      invitationVersion: invitations.tokenVersion,
       status: rsvps.status,
-      ownerEmail: users.email,
-      ownerName: users.displayName,
     })
     .from(rsvps)
     .innerJoin(invitations, eq(invitations.id, rsvps.invitationId))
     .innerJoin(families, eq(families.id, rsvps.familyId))
-    .leftJoin(users, eq(users.id, families.ownerId))
     .where(
       and(
         eq(rsvps.eventId, event.id),
@@ -217,14 +212,26 @@ async function recipientsFor(
   const skipped: SkippedReminder[] = [];
   if (households.length === 0) return { recipients, skipped };
 
+  /**
+   * Each member with their own answer, which since KAN-44 need not be the
+   * household's: a household that is coming can contain somebody who is not.
+   */
   const members = await db
     .select({
       familyId: familyMembers.familyId,
       id: familyMembers.id,
       name: familyMembers.name,
       email: familyMembers.email,
+      ownStatus: rsvpAttendance.status,
     })
     .from(familyMembers)
+    .leftJoin(
+      rsvpAttendance,
+      and(
+        eq(rsvpAttendance.familyMemberId, familyMembers.id),
+        eq(rsvpAttendance.eventId, event.id),
+      ),
+    )
     .where(
       and(
         inArray(
@@ -246,36 +253,24 @@ async function recipientsFor(
       location: event.location,
       status: household.status as "YES" | "MAYBE",
     };
-    const invitationToken = deriveToken(
-      "invitation",
-      household.invitationId,
-      household.invitationVersion,
-    );
-    const responseToken = await activeResponseToken(household.invitationId);
-    const ownerEmail = household.ownerEmail ? normalise(household.ownerEmail) : null;
 
-    // One message per address, never per row: an owner who also appears on
-    // their own household's member list is one person.
+    /**
+     * Each member's own credential, so the reminder carries the link that can
+     * change *their* answer. The host's address is not read here at all: they
+     * hold nothing that answers.
+     */
+    const credentials = new Map(
+      (await memberCredentials(household.invitationId)).map((c) => [c.memberId, c]),
+    );
+
+    // One message per address, never per row: two members sharing a mailbox is
+    // one inbox to write to.
     const seen = new Set<string>();
     const add = (recipient: Recipient) => {
       if (seen.has(normalise(recipient.email))) return;
       seen.add(normalise(recipient.email));
       recipients.push(recipient);
     };
-
-    if (ownerEmail && responseToken) {
-      add({
-        familyId: household.familyId,
-        householdName: household.householdName,
-        name: household.ownerName ?? ownerEmail,
-        email: ownerEmail,
-        link: "RESPONSE",
-        message: ownerReminderEmail(ownerEmail, responseToken, {
-          ...context,
-          recipientName: household.ownerName ?? "there",
-        }),
-      });
-    }
 
     for (const member of members.filter((m) => m.familyId === household.familyId)) {
       const email = member.email?.trim();
@@ -288,17 +283,40 @@ async function recipientsFor(
         });
         continue;
       }
-      // The owner's own address, listed again as a member, has already been
-      // given the one message that carries the response link.
+      if (member.ownStatus === "NO") {
+        // The household is coming and this person is not. Said, not dropped,
+        // so the host can see that the gap between the two is deliberate.
+        skipped.push({
+          familyId: household.familyId,
+          name: member.name,
+          email: normalise(email),
+          reason: "MEMBER_DECLINED",
+        });
+        continue;
+      }
+      const credential = credentials.get(member.id);
+      if (!credential) {
+        skipped.push({
+          familyId: household.familyId,
+          name: member.name,
+          reason: "NO_EMAIL",
+        });
+        continue;
+      }
+
+      const ownStatus = (member.ownStatus ?? null) as "YES" | "MAYBE" | null;
       add({
         familyId: household.familyId,
         householdName: household.householdName,
         name: member.name,
         email: normalise(email),
-        link: "INVITATION",
-        message: memberReminderEmail(normalise(email), invitationToken, {
+        link: credential.isPrimary ? "RESPONSE_HOUSEHOLD" : "RESPONSE_SELF",
+        message: (credential.isPrimary
+          ? primaryMemberReminderEmail
+          : memberReminderEmail)(normalise(email), credential.responseToken, {
           ...context,
           recipientName: member.name,
+          ownStatus,
         }),
       });
     }

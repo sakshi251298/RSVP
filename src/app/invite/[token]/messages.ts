@@ -41,8 +41,32 @@ export function refusalMessage(
       return "This link doesn't open anything any more. It may have been withdrawn.";
     case "VIEW_LINK_CANNOT_SUBMIT":
       return (
-        "This link shows the invitation but can't answer for your household. " +
-        "The person who set up your household was sent the link that can."
+        "This link shows the invitation but can't answer. " +
+        "Everyone in your household was sent a link of their own that can."
+      );
+    case "CANNOT_ANSWER_FOR_OTHERS":
+      return (
+        "You can answer for yourself. Only the first person in your household " +
+        "can answer for everybody — everyone else has a link of their own."
+      );
+    case "MEMBER_NOT_IN_HOUSEHOLD":
+      return "That person is not in your household.";
+    case "ATTENDANCE_REQUIRED":
+      return "Say who is coming — at least one person.";
+    case "PARTY_SIZE_NOT_APPLICABLE":
+      return (
+        "Your household's people are named, so say who is coming rather than " +
+        "how many."
+      );
+    case "ATTENDEE_NAMES_NOT_APPLICABLE":
+      return (
+        "Your household's people are already named. Answer for each of them " +
+        "instead of typing names."
+      );
+    case "ATTENDANCE_NOT_APPLICABLE":
+      return (
+        "This link answers with a number of people rather than person by " +
+        "person, because nobody in your party is named on the guest list."
       );
 
     case "EVENT_CANCELLED":

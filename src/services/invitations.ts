@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { families, familyMembers, invitations, rsvpTokens } from "@/db/schema";
+import { families, familyMembers, invitations } from "@/db/schema";
 import { deriveToken, hashToken } from "@/lib/tokens";
 import { hostedEvent } from "@/services/events";
 import { requireVerified } from "@/services/email-verification";
 import { fanOutInvitation } from "@/services/invitation-fanout";
 import type { FanOutReport } from "@/services/invitation-fanout";
+import {
+  issueMemberCredentials,
+  memberCredentials,
+  type MemberCredential,
+} from "@/services/member-credentials";
 
 /**
  * Household invitations: the join between an event and a household, plus the
@@ -60,8 +65,14 @@ export interface InvitationView {
   source: InvitationRow["source"];
   /** The household's view link. Every member of the household holds this. */
   invitationToken: string | null;
-  /** The owner's response credential. Deliberately not the same token. */
-  responseToken: string | null;
+  /**
+   * One response link per member, named — the credentials that can actually
+   * answer. The host sees them so they can re-send one person's without
+   * re-sending the household's, and holds none of their own: there is no
+   * `responseToken` on this view any more, because there is no such thing as
+   * the household's answer to hold a credential for.
+   */
+  memberLinks: MemberCredential[];
   lastSentAt: Date | null;
   revokedAt: Date | null;
   createdAt: Date;
@@ -103,26 +114,6 @@ async function deliveryReport(familyId: string): Promise<DeliveryReport> {
   };
 }
 
-/**
- * The household's current, unrevoked response token, if it has one. Derived
- * from the row rather than read out of it, so repeated reads hand the host the
- * same link and nothing usable is stored.
- */
-async function activeResponseToken(invitationId: string): Promise<string | null> {
-  const [row] = await getDb()
-    .select({ id: rsvpTokens.id, version: rsvpTokens.tokenVersion })
-    .from(rsvpTokens)
-    .where(
-      and(
-        eq(rsvpTokens.invitationId, invitationId),
-        isNull(rsvpTokens.revokedAt),
-      ),
-    )
-    .orderBy(asc(rsvpTokens.createdAt))
-    .limit(1);
-  return row ? deriveToken("rsvp", row.id, row.version) : null;
-}
-
 async function toInvitationView(
   invitation: InvitationRow,
   familyName: string,
@@ -138,7 +129,7 @@ async function toInvitationView(
       invitation.id,
       invitation.tokenVersion,
     ),
-    responseToken: await activeResponseToken(invitation.id),
+    memberLinks: await memberCredentials(invitation.id),
     lastSentAt: invitation.lastSentAt,
     revokedAt: invitation.revokedAt,
     createdAt: invitation.createdAt,
@@ -229,24 +220,25 @@ export async function inviteFamily(
   // conflict it is the household's existing invitation, not the one we minted.
   const created = invitation.id === id;
 
-  if (created) {
-    const responseTokenId = randomUUID();
-    await getDb()
-      .insert(rsvpTokens)
-      .values({
-        id: responseTokenId,
-        invitationId: invitation.id,
-        tokenVersion: 1,
-        tokenHash: hashToken(deriveToken("rsvp", responseTokenId, 1)),
-      });
-  }
+  /**
+   * Every active member gets a credential — on the first invite and on every
+   * re-send, because the household may have gained somebody since. It is
+   * idempotent, so a link already in an inbox is untouched; see
+   * `services/member-credentials`.
+   *
+   * It is not conditional on `created` any more. It was, when there was one
+   * credential per household, and a household that gained a member after the
+   * first invite would have left that person with nothing that could answer.
+   */
+  await issueMemberCredentials(invitation.id, family.id);
 
   const view = await toInvitationView(invitation, family.name);
 
-  // The mail goes out *after* the invitation and its response token exist, and
-  // from the derived tokens the host is about to be shown — so what lands in an
-  // inbox is the same link the dashboard offers, not a second generation of it.
-  // A re-send sends again on purpose: that is what the host asked for.
+  // The mail goes out *after* the invitation and every member's credential
+  // exist, and from the derived tokens the host is about to be shown — so what
+  // lands in an inbox is the same link the dashboard offers, not a second
+  // generation of it. A re-send sends again on purpose: that is what the host
+  // asked for.
   const delivery = await fanOutInvitation({
     eventId: event.id,
     eventTitle: event.title,
@@ -258,7 +250,7 @@ export async function inviteFamily(
       invitation.id,
       invitation.tokenVersion,
     ),
-    responseToken: view.responseToken,
+    memberLinks: view.memberLinks,
   });
 
   return { ok: true, created, value: { ...view, delivery } };
@@ -291,11 +283,12 @@ export async function listInvitations(
  *
  * Revocation is a property of the invitation, not of each link it issued: both
  * resolvers — `resolvePublicToken` for the household's view link and
- * `resolveResponseToken` for the owner's response credential — already refuse a
- * row whose `revoked_at` is set, and the response token's lookup joins through
- * the invitation precisely so that one write closes both doors. Nothing is
- * deleted: the host keeps the record that this household was invited and
- * withdrawn, and `inviteFamily` can reinstate it.
+ * `resolveResponseToken` for every member's response credential — already
+ * refuse a row whose `revoked_at` is set, and the response tokens' lookup joins
+ * through the invitation precisely so that one write closes every door, however
+ * many members the household has. Nothing is deleted: the host keeps the record
+ * that this household was invited and withdrawn, and `inviteFamily` can
+ * reinstate it.
  *
  * Idempotent, and deliberately so. A second DELETE is the host clicking twice,
  * not an error, and it must not move the timestamp — the moment the link died

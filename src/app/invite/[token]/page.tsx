@@ -202,12 +202,15 @@ export default async function InvitePage({
     now,
   );
   /**
-   * Holding the view link is not holding the credential. A member who opens it
-   * reads the event and the answer; the form belongs to whoever holds the
+   * Holding the view link is not holding a credential. A member who opens it
+   * reads the event and the answers; the form belongs to whoever holds a
    * response link, and offering it here would only produce a refusal.
    */
   const mayAnswer = invitation.tokenKind !== "INVITATION";
   const open = !cancelled && !unpublished && !closed;
+
+  const answered = invitation.members.filter((m) => m.status !== null);
+  const unanswered = invitation.members.filter((m) => m.status === null);
 
   const saved = oneOf(search, "sent") === "1";
   const refusal = refusalMessage(oneOf(search, "error"), event.maxPartySize);
@@ -236,7 +239,7 @@ export default async function InvitePage({
 
       {saved ? (
         <Note tone="good" role="status" takeFocus>
-          Thank you — your household&apos;s answer is saved.{" "}
+          Thank you — your answer is saved.{" "}
           {keepThisLink ? (
             <>
               Keep this page&apos;s link to change it before the deadline. It is
@@ -384,7 +387,46 @@ export default async function InvitePage({
         </Note>
       ) : null}
 
-      {invitation.currentResponse ? (
+      {/*
+        Who in the household has said what. One line per person, because that
+        is now what an answer is: a household of four is four states, and a
+        single word for the household would hide the one that changed.
+      */}
+      {answered.length > 0 ? (
+        <Note>
+          <span className="block font-medium">Answers so far</span>
+          <ul className="mt-2 flex list-none flex-col gap-1 p-0">
+            {answered.map((member) => (
+              <li
+                key={member.memberId}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <span>
+                  {member.name}
+                  {member.memberId === invitation.viewer?.memberId
+                    ? " (you)"
+                    : ""}
+                </span>
+                <Badge variant={ANSWER_TONE[member.status!]}>
+                  {member.status}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+          {unanswered.length > 0 ? (
+            <span className="mt-2 block text-muted-foreground">
+              Not yet answered: {unanswered.map((m) => m.name).join(", ")}.
+            </span>
+          ) : null}
+          {open ? (
+            <span className="mt-2 block text-muted-foreground">
+              Each person&apos;s latest answer is the one that counts.
+            </span>
+          ) : null}
+        </Note>
+      ) : null}
+
+      {invitation.answerShape === "PARTY_SIZE" && invitation.currentResponse ? (
         <Note>
           <span className="flex flex-wrap items-center gap-2">
             <span>Your household has answered</span>
@@ -410,15 +452,18 @@ export default async function InvitePage({
 
       {open && !mayAnswer ? (
         <Note>
-          Your household answers with its own response link, which went to
-          whoever set up your household here. This link shows you the
-          invitation and the answer; it can&apos;t change it.
+          This link shows you the invitation and the answers. Everyone in your
+          household was sent a link of their own that can answer; ask the host
+          to re-send yours if you cannot find it.
         </Note>
       ) : null}
 
       {open && mayAnswer ? (
         <RsvpForm
           token={token}
+          answerShape={invitation.answerShape}
+          members={invitation.members}
+          viewer={invitation.viewer}
           householdMembers={invitation.householdMembers}
           maxPartySize={event.maxPartySize}
           askHouseholdName={invitation.tokenKind === "GENERAL_LINK"}

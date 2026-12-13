@@ -104,7 +104,19 @@ const households: { name: string; members: [string, string | null, string][] }[]
   },
 ];
 
-const invited: { name: string; viewToken: string; responseToken: string }[] = [];
+interface SeededHousehold {
+  name: string;
+  viewToken: string;
+  /** Every member's own response credential, named. The host holds none. */
+  links: {
+    memberId: string;
+    name: string;
+    isPrimary: boolean;
+    responseToken: string;
+  }[];
+}
+
+const invited: SeededHousehold[] = [];
 
 for (const spec of households) {
   const created = await createFamily(host.id, spec.name);
@@ -118,38 +130,51 @@ for (const spec of households) {
   const result = await inviteFamily(event.id, host.id, family.id);
   if (!result.ok) throw new Error(`invite failed for ${spec.name}: ${result.reason}`);
 
-  // The view already carries both credentials, derived rather than stored.
-  const { invitationToken, responseToken } = result.value;
-  if (!invitationToken || !responseToken) {
+  // The view carries every credential, derived rather than stored — one per
+  // member, and none for the host.
+  const { invitationToken, memberLinks } = result.value;
+  if (!invitationToken || memberLinks.length === 0) {
     throw new Error(`invite for ${spec.name} returned no tokens`);
   }
-  invited.push({ name: spec.name, viewToken: invitationToken, responseToken });
+  invited.push({ name: spec.name, viewToken: invitationToken, links: memberLinks });
 }
+
+const primaryOf = (household: SeededHousehold) =>
+  household.links.find((l) => l.isPrimary)!;
 
 // ---- a few answers, so the dashboard has something to show ----------------
 // The Patels are left unanswered on purpose: the "pending" row is the one the
 // host chases, and an empty dashboard would not show it.
+
+// The Okonkwos: the main member accepts for both of them in one submission,
+// which is the thing the old per-household model could not express.
 await submitRsvp({
-  token: invited[1].responseToken,
-  status: "YES",
-  partySize: 2,
-  attendeeNames: ["Chidi Okonkwo", "Ngozi Okonkwo"],
+  token: primaryOf(invited[1]).responseToken,
+  attendance: invited[1].links.map((l) => ({
+    memberId: l.memberId,
+    status: "YES" as const,
+  })),
   message: "Bringing jollof. Non-negotiable.",
 });
 
+// The Lindqvists: Elsa accepts for all three, and then Astrid — who has a link
+// of her own — says maybe for herself. The dashboard reads 2 confirmed and 1
+// tentative from one household, which is the shape of the whole change, and
+// the row the host should look at first.
 await submitRsvp({
-  token: invited[2].responseToken,
-  status: "MAYBE",
-  partySize: 3,
-  attendeeNames: [],
+  token: primaryOf(invited[2]).responseToken,
+  attendance: invited[2].links.map((l) => ({
+    memberId: l.memberId,
+    status: "YES" as const,
+  })),
   message: "Depends whether Astrid's match is rescheduled.",
 });
+const astrid = invited[2].links.find((l) => l.name === "Astrid Lindqvist")!;
+await submitRsvp({ token: astrid.responseToken, status: "MAYBE" });
 
 await submitRsvp({
-  token: invited[3].responseToken,
+  token: primaryOf(invited[3]).responseToken,
   status: "NO",
-  partySize: 0,
-  attendeeNames: [],
   message: "Away that week — have a wonderful evening!",
 });
 
@@ -166,14 +191,20 @@ console.log(
 console.log(`\n${line}`);
 console.log("  GUEST — the Patels, who have not answered yet");
 console.log(line);
-console.log(`  answer as the owner : ${BASE}/invite/${invited[0].responseToken}`);
-console.log(`  a member's view link: ${BASE}/invite/${invited[0].viewToken}`);
+for (const link of invited[0].links) {
+  const scope = link.isPrimary ? "answers for all four" : "answers for self  ";
+  console.log(`  ${scope} ${link.name.padEnd(14)}: ${BASE}/invite/${link.responseToken}`);
+}
+console.log(`  household view link              : ${BASE}/invite/${invited[0].viewToken}`);
 console.log("    (the view link shows the invitation but cannot answer — by design)");
 
-console.log(`\n${line}`);
-console.log("  GUEST — the Okonkwos, who said YES to 2 (edit to see the headcount move)");
+console.log(`
+${line}`);
+console.log("  GUEST — the Lindqvists: Elsa said yes for three, Astrid then said maybe");
 console.log(line);
-console.log(`  ${BASE}/invite/${invited[1].responseToken}`);
+for (const link of invited[2].links) {
+  console.log(`  ${link.name.padEnd(18)}: ${BASE}/invite/${link.responseToken}`);
+}
 
 console.log(`\n${line}`);
 console.log("  ANYONE — the general event link (creates an ad-hoc household)");

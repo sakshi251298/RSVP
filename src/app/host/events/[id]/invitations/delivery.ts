@@ -1,4 +1,5 @@
 import type { DeliveryReport, MemberDelivery } from "@/services/invitations";
+import type { MemberCredential } from "@/services/member-credentials";
 
 /**
  * How the fan-out's outcome reads on the host's screen.
@@ -11,68 +12,45 @@ import type { DeliveryReport, MemberDelivery } from "@/services/invitations";
  * a flash message that a refresh throws away.
  *
  * **Recomputed rather than remembered.** `listInvitations` already returns the
- * household split into members with an address and members without, and the
- * rule picking the response-link recipient is `services/invitation-fanout`'s
- * and is deterministic. So the host can see, at any time and not only in the
- * seconds after they pressed the button, who hears about the event and who
- * does not. A one-shot confirmation would have been easier and worse: the gap
- * it reports is exactly the thing the host needs to come back to.
+ * household split into members with an address and members without, plus the
+ * credential each member holds. So the host can see, at any time and not only
+ * in the seconds after they pressed the button, who hears about the event and
+ * who does not. A one-shot confirmation would have been easier and worse: the
+ * gap it reports is exactly the thing the host needs to come back to.
  */
-
-const normalise = (email: string) => email.trim().toLowerCase();
 
 /**
- * The address holding the credential that answers for the household.
+ * Everybody the invitation reached, and what the link they were sent can
+ * answer for.
  *
- * This mirrors `fanOutInvitation` deliberately and exactly: the owner's own
- * account address, unless the owner also listed themselves among the members,
- * in which case that member's row is the one addressed. Getting this wrong
- * would be worse than omitting it — a host told the wrong address holds the
- * response link will send the real one to somebody who should not have it.
+ * The distinction is not cosmetic, and it is no longer "can answer" versus
+ * "cannot": everybody in the household can answer for themselves now, and one
+ * person — the main member — can answer for all of them. A host reading this
+ * list has to be able to tell which of their relatives is which, because that
+ * is who they chase when an answer looks wrong.
  *
- * Null when the invitation has no live response token, which is what a revoked
- * household looks like: nobody holds a link that answers.
+ * `scope` is null for somebody with no credential at all, which should not
+ * happen and is shown rather than smoothed over.
  */
-export function responseLinkRecipient(
-  members: DeliveryReport,
-  ownerEmail: string,
-  hasResponseToken: boolean,
-): string | null {
-  if (!hasResponseToken) return null;
+export type LinkScope = "HOUSEHOLD" | "SELF";
 
-  const owner = normalise(ownerEmail);
-  const asMember = members.withEmail.find(
-    (member) => member.email !== null && normalise(member.email) === owner,
-  );
-  return asMember?.email ?? ownerEmail;
-}
-
-/**
- * Everybody the invitation reached, and with which of the two links.
- *
- * The distinction is not cosmetic. The response link answers for the whole
- * household and the invitation link only views, so a host reading this list has
- * to be able to tell which of their relatives holds which — that is the
- * difference between one person being unable to answer and everybody being able
- * to overwrite everybody.
- */
 export interface Reached {
   member: MemberDelivery;
-  holdsResponseLink: boolean;
+  scope: LinkScope | null;
 }
 
 export function reached(
   members: DeliveryReport,
-  responseRecipient: string | null,
+  memberLinks: MemberCredential[],
 ): Reached[] {
-  const target = responseRecipient === null ? null : normalise(responseRecipient);
-  return members.withEmail.map((member) => ({
-    member,
-    holdsResponseLink:
-      target !== null &&
-      member.email !== null &&
-      normalise(member.email) === target,
-  }));
+  const byMember = new Map(memberLinks.map((link) => [link.memberId, link]));
+  return members.withEmail.map((member) => {
+    const credential = byMember.get(member.id);
+    return {
+      member,
+      scope: credential ? (credential.isPrimary ? "HOUSEHOLD" : "SELF") : null,
+    };
+  });
 }
 
 /**

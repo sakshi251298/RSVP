@@ -85,12 +85,54 @@ export async function POST(
     return refused(token, UNREADABLE);
   }
 
+  /**
+   * The per-person answers, as the listed-household form sends them: one radio
+   * group per member, named `attendance:<memberId>`.
+   *
+   * A member left untouched is **absent** rather than sent as an empty value.
+   * That is the whole reason this form can be a set of plain radio groups: a
+   * main member who answers for one child and leaves the other alone has said
+   * nothing about the second, and "nothing" is a missing row, not a status.
+   */
+  const attendance = [...form.entries()]
+    .filter(([key]) => key.startsWith("attendance:"))
+    .map(([key, value]) => ({
+      memberId: key.slice("attendance:".length),
+      status: typeof value === "string" ? value.trim() : "",
+    }))
+    .filter((entry) =>
+      (RSVP_STATUSES as readonly string[]).includes(entry.status),
+    )
+    .map((entry) => ({
+      memberId: entry.memberId,
+      status: entry.status as (typeof RSVP_STATUSES)[number],
+    }));
+
   const status = field(form, "status");
-  if (!(RSVP_STATUSES as readonly string[]).includes(status)) {
+  const statusGiven = (RSVP_STATUSES as readonly string[]).includes(status);
+
+  if (!statusGiven && attendance.length === 0) {
     // Covers the untouched radio group and a hand-made post alike. The guest's
     // version of this is "you haven't said whether you're coming", which is
     // true of both.
     return refused(token, STATUS_REQUIRED);
+  }
+
+  if (attendance.length > 0) {
+    /**
+     * A listed household's submission carries no number and no typed names —
+     * there is no field for either on that form — so nothing is normalised
+     * here. The service refuses them outright rather than dropping them, which
+     * is what keeps a hand-made post from quietly setting a party size on a
+     * household whose people are named.
+     */
+    const result = await submitRsvp({
+      token,
+      attendance,
+      message: field(form, "message") || null,
+    });
+    if (!result.ok) return refused(token, result.reason);
+    return back(token, "?sent=1");
   }
 
   /**
@@ -107,19 +149,33 @@ export async function POST(
    */
   const no = status === "NO";
 
+  /**
+   * The party-size fields are only *on* the unlisted-guest form, so a post
+   * without them carries no number — not a number of zero. Sending 0 for an
+   * absent field would be refused outright by a member's credential, which has
+   * no use for a party size at all, and the guest would be told to fix a field
+   * they were never shown.
+   */
+  const hasPartyFields = form.has("partySize") || form.has("attendeeName");
+
   const result = await submitRsvp({
     token,
     status: status as (typeof RSVP_STATUSES)[number],
-    partySize: no ? 0 : partySize(field(form, "partySize")),
-    attendeeNames: no
-      ? []
-      : form
-          .getAll("attendeeName")
-          .map((value) => (typeof value === "string" ? value.trim() : ""))
-          // Blank rows are rows the guest left alone, not names. The service
-          // filters them too; doing it here keeps the count the domain
-          // compares against `partySize` the one the guest can see they typed.
-          .filter(Boolean),
+    ...(hasPartyFields
+      ? {
+          partySize: no ? 0 : partySize(field(form, "partySize")),
+          attendeeNames: no
+            ? []
+            : form
+                .getAll("attendeeName")
+                .map((value) => (typeof value === "string" ? value.trim() : ""))
+                // Blank rows are rows the guest left alone, not names. The
+                // service filters them too; doing it here keeps the count the
+                // domain compares against `partySize` the one the guest can
+                // see they typed.
+                .filter(Boolean),
+        }
+      : {}),
     message: field(form, "message") || null,
     householdName: field(form, "householdName") || null,
   });

@@ -21,12 +21,25 @@ export const dynamic = "force-dynamic";
  * household is not something this endpoint can express.
  */
 
-const bodySchema = z.object({
-  status: z.enum(RSVP_STATUSES),
-  partySize: z.number().int().min(0).nullish(),
-  message: z.string().max(2000).nullish(),
-  attendeeNames: z.array(z.string().min(1).max(200)).max(100).optional(),
-});
+const bodySchema = z
+  .object({
+    status: z.enum(RSVP_STATUSES).optional(),
+    attendance: z
+      .array(
+        z.object({
+          memberId: z.string().uuid(),
+          status: z.enum(RSVP_STATUSES),
+        }),
+      )
+      .max(100)
+      .optional(),
+    partySize: z.number().int().min(0).nullish(),
+    message: z.string().max(2000).nullish(),
+    attendeeNames: z.array(z.string().min(1).max(200)).max(100).optional(),
+  })
+  .refine((body) => body.status !== undefined || body.attendance !== undefined, {
+    message: "Send a status, per-person attendance, or both.",
+  });
 
 export async function GET(
   _request: Request,
@@ -88,9 +101,13 @@ export async function PATCH(
 
   if (!result.ok) {
     if (result.reason === "INVITATION_NOT_FOUND") return notFound("Response");
-    // Reaching this endpoint with a view link is the same refusal as at the
-    // submit endpoint, for the same reason.
-    if (result.reason === "VIEW_LINK_CANNOT_SUBMIT") {
+    // Reaching this endpoint with a view link, or naming somebody else's
+    // attendance without the standing to, is the same refusal as at the submit
+    // endpoint, for the same reasons.
+    if (
+      result.reason === "VIEW_LINK_CANNOT_SUBMIT" ||
+      result.reason === "CANNOT_ANSWER_FOR_OTHERS"
+    ) {
       return error(403, result.reason, result.message);
     }
     return error(422, result.reason, result.message);
@@ -99,9 +116,11 @@ export async function PATCH(
   return json({
     id: result.rsvp.id,
     status: result.rsvp.status,
+    answerShape: result.rsvp.answerShape,
     partySize: result.rsvp.partySize,
     message: result.rsvp.message,
     attendees: result.attendees,
+    attendance: result.attendance,
     updatedAt: result.rsvp.updatedAt,
   });
 }
