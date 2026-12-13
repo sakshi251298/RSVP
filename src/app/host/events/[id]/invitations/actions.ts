@@ -1,9 +1,18 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { redirect } from "next/navigation";
 import { currentUserFromCookieStore } from "@/auth/session-cookie";
 import { isUuid } from "@/lib/http";
 import { inviteFamily, revokeInvitation } from "@/services/invitations";
+import { inviteByEmail } from "@/services/invite-by-email";
+import {
+  REPORT_COOKIE,
+  REPORT_MAX_AGE_SECONDS,
+  encodeReport,
+  isEmptyReport,
+  reportFrom,
+} from "./report";
 
 /**
  * Everything the invitation screen writes.
@@ -82,6 +91,82 @@ export async function inviteFamiliesAction(data: FormData): Promise<void> {
   // history, a referrer or an access log. The names are on the page itself,
   // which is where the delivery report belongs anyway.
   redirect(`${path}?sent=${familyIds.length}`);
+}
+
+/**
+ * Invite one or more email addresses, each of which becomes a household.
+ *
+ * The decision is all in `services/invite-by-email` — parse, match or create,
+ * invite. This action is the two things an action is for: who is calling, and
+ * where they end up.
+ *
+ * It ends up somewhere different from `inviteFamiliesAction` because it has
+ * something different to say. A tick-box invite reports a count, and the
+ * households are already named on the page. A quick-add has to report, per
+ * address, that a new household was made, or that the address was already in
+ * one of the host's households and *that* one was invited instead, or that it
+ * is not an address at all — and none of that can go in the URL, because it is
+ * made of other people's email addresses. So the report goes in a short-lived
+ * `HttpOnly` cookie and the URL carries only the nonce that unlocks it. See
+ * `./report`.
+ */
+export async function inviteByEmailAction(data: FormData): Promise<void> {
+  const id = eventId(data);
+  const path = invitationsPath(id);
+  const user = await callerOr(path);
+
+  const addresses = data.get("addresses");
+  const typed = typeof addresses === "string" ? addresses : "";
+
+  const result = await inviteByEmail(id, user.id, typed);
+
+  if (!result.ok) {
+    switch (result.reason) {
+      case "NONE_GIVEN":
+        redirect(`${path}?error=no-addresses`);
+      case "TOO_MANY":
+        redirect(`${path}?error=too-many`);
+      case "EVENT_CANCELLED":
+        redirect(`${path}?error=cancelled`);
+      case "EMAIL_UNVERIFIED":
+        redirect(`${path}?error=unverified`);
+      case "FORBIDDEN":
+        redirect(`${path}?error=forbidden`);
+      case "FAMILY_NOT_FOUND":
+        redirect(`${path}?error=missing`);
+      // An event that is not the caller's is reported as missing, exactly as
+      // the API reports it: that somebody else's event exists is private.
+      case "NOT_FOUND":
+        redirect("/host/events?error=missing");
+    }
+  }
+
+  const nonce = randomUUID();
+  const report = reportFrom(id, result.results, nonce);
+
+  /*
+    Nothing worth reporting. Unreachable as the code stands — a `REPEATED`
+    entry only exists because an earlier copy of the same address produced one
+    of the outcomes the report does carry, and a submission of nothing at all
+    was refused as `NONE_GIVEN` above. It is handled because the result type
+    says the list can be empty, and an empty panel that takes focus and says
+    only "Those addresses" would be worse than the ordinary notice.
+  */
+  if (isEmptyReport(report)) redirect(`${path}?sent=0`);
+
+  const { cookies } = await import("next/headers");
+  const store = await cookies();
+  store.set(REPORT_COOKIE, encodeReport(report), {
+    // `/host`, not `/`: a public invitation page has no business being sent
+    // this, and the cookie travels on every request under its path.
+    path: "/host",
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    maxAge: REPORT_MAX_AGE_SECONDS,
+  });
+
+  redirect(`${path}?report=${nonce}`);
 }
 
 /**

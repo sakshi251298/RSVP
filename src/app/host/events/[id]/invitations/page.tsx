@@ -9,8 +9,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Notice, Problem } from "@/app/host/families/fields";
+import { CONTROL, FieldError, errorId, fieldAria } from "@/app/host/events/fields";
 import { STATUS_LABELS, STATUS_TONES, eventWhen } from "@/app/host/events/status";
-import { inviteFamiliesAction, revokeInvitationAction } from "./actions";
+import { MAX_ADDRESSES } from "@/services/invite-by-email";
+import {
+  inviteByEmailAction,
+  inviteFamiliesAction,
+  revokeInvitationAction,
+} from "./actions";
+import { REPORT_COOKIE, decodeReport, type QuickAddReport } from "./report";
 import {
   deliverySummary,
   gapHeading,
@@ -90,6 +97,227 @@ function Recipient({
         {holdsResponseLink ? "response link" : "view only"}
       </Badge>
     </li>
+  );
+}
+
+/**
+ * The quick-add box: an address, or several, and nothing else to fill in.
+ *
+ * This is the first thing a new host meets, and before KAN-41 the only way
+ * through this screen was Your households → create family → add member → back
+ * here → tick a box: four screens to send one email.
+ *
+ * A plain `<textarea>` in a plain `<form action={...}>`, like every other form
+ * on these screens, so one submission invites however many addresses the host
+ * pasted and none of it depends on a bundle having arrived. The refusal lives
+ * against the box rather than in a banner, because there is exactly one field
+ * and "nothing was sent" is a fact about what is in it (SC 3.3.1).
+ */
+function QuickAdd({
+  eventId,
+  cancelled,
+  error,
+}: {
+  eventId: string;
+  cancelled: boolean;
+  /** The refusal from `?error=`, when it is one about this box. */
+  error: "no-addresses" | "too-many" | null;
+}) {
+  const refusal =
+    error === "no-addresses"
+      ? "Type at least one email address. Nothing was sent."
+      : error === "too-many"
+        ? `That is more than ${MAX_ADDRESSES} addresses. Nothing was sent — invite them in smaller batches, so the report of who was reached stays readable.`
+        : null;
+
+  return (
+    <Card className="mt-8 gap-4 py-5">
+      <CardHeader>
+        <h2 className="text-lg font-semibold">Invite by email address</h2>
+      </CardHeader>
+      <CardContent>
+        <form action={inviteByEmailAction} className="flex flex-col gap-4">
+          <input type="hidden" name="eventId" value={eventId} />
+          <div className="flex flex-col gap-1.5">
+            <label
+              className="text-sm font-medium text-foreground"
+              htmlFor="addresses"
+            >
+              Email addresses
+            </label>
+            {/*
+              `fieldAria` matches on the field's name, and the two refusals
+              are named for what is wrong rather than for the box — so what it
+              is handed below is the box's own name.
+            */}
+            <textarea
+              id="addresses"
+              name="addresses"
+              rows={3}
+              /*
+                320 is one address; this box takes several, and the service
+                refuses more than `MAX_ADDRESSES` of them with a sentence that
+                says so. The cap here is only a backstop against a paste of a
+                whole mailbox.
+              */
+              maxLength={MAX_ADDRESSES * 330}
+              disabled={cancelled}
+              className={`${CONTROL} min-h-24`}
+              {...fieldAria("addresses", error === null ? null : "addresses", {
+                hint: true,
+              })}
+            />
+            <p className="text-xs text-muted-foreground" id="addresses-hint">
+              One per line, or separated by commas. Up to {MAX_ADDRESSES} at a
+              time.
+            </p>
+            {refusal ? (
+              <FieldError id={errorId("addresses")} takeFocus>
+                {refusal}
+              </FieldError>
+            ) : null}
+          </div>
+          <Button type="submit" className="self-start" disabled={cancelled}>
+            Invite these addresses
+          </Button>
+          {/*
+            Said before they press it, not discovered afterwards. A host who
+            expects "invite one person" and gets a household they now own would
+            reasonably think something went wrong — and the household is the
+            thing that makes the rest of this screen work.
+          */}
+          <p className="text-xs text-muted-foreground">
+            Each address becomes a household of one that you own, named from the
+            address so you can rename it. Add the rest of the family whenever
+            you like; the invitation already sent keeps working. An address that
+            is already in one of your households invites that household instead.
+          </p>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * What became of the addresses the host just typed.
+ *
+ * Per address, not a count, and that is the requirement rather than a
+ * flourish: a host who is not told that an address matched a household they
+ * already had sees one invitation where they expected two and types the
+ * address again. The same goes the other way — the entry that was not an
+ * address has to be named or the typo cannot be found.
+ *
+ * `fieldAria`'s sibling for outcomes: it takes focus, for the reason `Notice`
+ * in `host/families/fields` sets out. It is a `role="status"` rather than an
+ * `alert` because none of it is a failure; the refusals are against the box.
+ */
+function QuickAddSummary({
+  report,
+  households,
+}: {
+  report: QuickAddReport;
+  /** Household id to name, from the guest list this page already loaded. */
+  households: Map<string, string>;
+}) {
+  // Ids are resolved rather than trusted: a household deleted from the other
+  // screen between the submission and this render has no name to show, and a
+  // blank bullet is worse than one fewer.
+  const named = (ids: string[]): string[] =>
+    ids
+      .map((id) => households.get(id))
+      .filter((name): name is string => name !== undefined);
+
+  const created = named(report.created);
+  const matched = named(report.matched);
+  const already = named(report.alreadyInvited);
+
+  const Group = ({
+    title,
+    items,
+    note,
+  }: {
+    title: string;
+    items: string[];
+    note?: string;
+  }) => (
+    <div>
+      <p className="font-medium">{title}</p>
+      <ul className="mt-1 flex list-none flex-col gap-0.5 p-0">
+        {items.map((item) => (
+          <li key={item} className="text-sm">
+            {item}
+          </li>
+        ))}
+      </ul>
+      {note ? <p className="mt-1 text-xs">{note}</p> : null}
+    </div>
+  );
+
+  return (
+    <div
+      role="status"
+      tabIndex={-1}
+      autoFocus
+      className="mt-6 flex flex-col gap-3 rounded-md border border-border bg-muted px-4 py-3 text-sm text-foreground"
+    >
+      <strong className="font-semibold">Those addresses</strong>
+
+      {created.length > 0 ? (
+        <Group
+          title={
+            created.length === 1
+              ? "One new household, invited:"
+              : `${created.length} new households, invited:`
+          }
+          items={created}
+          note="Named from the address as a starting point. Open a household to rename it or add the rest of the family — the invitation already sent keeps working."
+        />
+      ) : null}
+
+      {matched.length > 0 ? (
+        <Group
+          title={
+            matched.length === 1
+              ? "One address was already in one of your households, so that household was invited rather than a second one being created:"
+              : `${matched.length} of those addresses were already in one of your households, so those households were invited rather than second ones being created:`
+          }
+          items={matched}
+          note="Everybody in each of them was emailed, not only the address you typed. Check the household below for who was reached."
+        />
+      ) : null}
+
+      {already.length > 0 ? (
+        <Group
+          title={
+            already.length === 1
+              ? "One address is already on this guest list, so nothing was sent again:"
+              : `${already.length} of those addresses are already on this guest list, so nothing was sent again:`
+          }
+          items={already}
+          note="Use Re-send invitation beside the household below if you meant to send it again."
+        />
+      ) : null}
+
+      {report.rejected.length > 0 ? (
+        <Group
+          title={
+            report.rejected.length === 1
+              ? "This is not an email address, so nobody was invited for it:"
+              : "These are not email addresses, so nobody was invited for them:"
+          }
+          items={report.rejected}
+          note="Everything else above was sent. Fix these and invite them on their own."
+        />
+      ) : null}
+
+      {report.repeated > 0 ? (
+        <p>
+          {report.repeated === 1
+            ? "One address was typed twice and was invited once."
+            : `${report.repeated} addresses were typed more than once and were each invited once.`}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -338,6 +566,25 @@ export default async function InvitationsPage({
   const sent = one("sent");
   const revoking = one("revoke");
 
+  /*
+    The quick-add report. It is in a cookie rather than the query string
+    because it is made of other people's email addresses — see `./report` —
+    and the nonce in the URL is what ties it to this navigation. Read here
+    rather than in a child so there is one `next/headers` call on the page.
+  */
+  const { cookies } = await import("next/headers");
+  const report = decodeReport((await cookies()).get(REPORT_COOKIE)?.value, {
+    eventId: event.id,
+    nonce: one("report"),
+  });
+  const householdNames = new Map(
+    invitations.map((invitation) => [invitation.familyId, invitation.familyName]),
+  );
+
+  /** The refusals that belong to the address box rather than to the page. */
+  const boxError =
+    error === "no-addresses" || error === "too-many" ? error : null;
+
   return (
     <main className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 sm:py-12">
       <p className="text-sm text-muted-foreground">
@@ -388,6 +635,23 @@ export default async function InvitationsPage({
           was sent.
         </Problem>
       ) : null}
+      {/*
+        Unreachable today — every role in this app holds `family:manage`, an
+        administrator has relatives too. It is here because
+        `services/families` puts the refusal in its result type rather than
+        letting each caller forget to handle it, and a branch the type says
+        can happen gets words rather than silence.
+      */}
+      {error === "forbidden" ? (
+        <Problem>
+          Your account is not permitted to keep households, so an address
+          cannot be turned into one. Nothing was sent.
+        </Problem>
+      ) : null}
+
+      {report ? (
+        <QuickAddSummary report={report} households={householdNames} />
+      ) : null}
 
       {sent ? (
         <Notice takeFocus title="Invitations sent">
@@ -415,6 +679,13 @@ export default async function InvitationsPage({
           <GeneralLink token={event.generalLinkToken} />
         </section>
       ) : null}
+
+      {/*
+        First, before the household tick-boxes, because it is the path a host
+        with nobody listed yet can actually take — and because the tick-box
+        list is empty until they have.
+      */}
+      <QuickAdd eventId={event.id} cancelled={cancelled} error={boxError} />
 
       <Card className="mt-8 gap-4 py-5">
         <CardHeader>

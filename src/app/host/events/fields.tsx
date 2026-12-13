@@ -26,8 +26,13 @@ import { cn } from "@/lib/utils";
  * it measures around 1.5:1 against the card, where SC 1.4.11 asks about 3:1 of
  * a non-text indicator. A focus ring a keyboard user can lose track of is the
  * one thing a keyboard-only host cannot work around.
+ *
+ * Exported since KAN-41, whose address box is a `<textarea>` on a host form
+ * and has to look like the controls beside it. A third copy of this list was
+ * the alternative, and the `ring-ring/40` paragraph above is what a third copy
+ * costs.
  */
-const CONTROL =
+export const CONTROL =
   "flex min-h-11 w-full rounded-md border border-input bg-card px-3 py-2 " +
   "text-base text-foreground shadow-xs transition-colors " +
   "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring outline-none " +
@@ -185,13 +190,34 @@ export function SelectField({
  */
 export function FieldError({
   id,
+  takeFocus = false,
   children,
 }: {
   id: string;
+  /**
+   * Whether the browser should put the caret here on load.
+   *
+   * Off by default, which is how the event form has always used this: that
+   * form renders up to eight of these at once, and the first one grabbing
+   * focus would move the host off a page they have not read.
+   *
+   * On where this is the *only* refusal on the page — KAN-41's address box —
+   * because of the thing `Notice` in `host/families/fields` documents at
+   * length: a `role="alert"` that was already in the markup when the page
+   * loaded is reliably announced by almost nothing. `autofocus` on an element
+   * with `tabindex="-1"` is HTML rather than script, so it still works on
+   * these forms with scripting off.
+   */
+  takeFocus?: boolean;
   children: ReactNode;
 }) {
   return (
-    <p id={id} role="alert" className="text-xs font-medium text-destructive">
+    <p
+      id={id}
+      role="alert"
+      {...(takeFocus ? { tabIndex: -1, autoFocus: true } : {})}
+      className="text-xs font-medium text-destructive"
+    >
       {children}
     </p>
   );

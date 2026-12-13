@@ -12,7 +12,10 @@ import FamiliesPage from "@/app/host/families/page";
 import FamilyPage from "@/app/host/families/[id]/page";
 import InvitationsPage from "@/app/host/events/[id]/invitations/page";
 import AccountsPage from "@/app/admin/accounts/page";
-import { inviteFamiliesAction } from "@/app/host/events/[id]/invitations/actions";
+import {
+  inviteByEmailAction,
+  inviteFamiliesAction,
+} from "@/app/host/events/[id]/invitations/actions";
 import { listInvitations } from "@/services/invitations";
 import {
   VERIFICATION_TTL_MS,
@@ -74,14 +77,29 @@ import {
  * `docs/a11y/wcag-2.2-aa.md`.
  */
 
-const jar = vi.hoisted(() => ({ token: null as string | null }));
+/**
+ * The cookie jar. `written` is a real one rather than a stub because KAN-41's
+ * quick-add report travels in a cookie the action sets and the page reads back
+ * — see `host/events/[id]/invitations/report` for why it is not in the URL — so
+ * a jar that could not hold it could not render that state to audit at all.
+ */
+const jar = vi.hoisted(() => ({
+  token: null as string | null,
+  written: new Map<string, string>(),
+}));
 
 vi.mock("next/headers", () => ({
   cookies: async () => ({
-    get: (name: string) =>
-      name === "rsvp_session" && jar.token
-        ? { name, value: jar.token }
-        : undefined,
+    get: (name: string) => {
+      if (name === "rsvp_session") {
+        return jar.token ? { name, value: jar.token } : undefined;
+      }
+      const value = jar.written.get(name);
+      return value === undefined ? undefined : { name, value };
+    },
+    set: (name: string, value: string) => {
+      jar.written.set(name, value);
+    },
   }),
 }));
 
@@ -783,6 +801,74 @@ describe("the invitation screen meets WCAG 2.2 AA (automated)", () => {
       "invitations, all invited",
       await invitations(event.id, host.token),
     );
+  });
+
+  /**
+   * KAN-41's quick-add box and the panel that reports what became of the
+   * addresses. The panel is the state worth auditing: it is a `role="status"`
+   * that takes focus, holding up to four lists of other people's households,
+   * and it is the only place the host is told that an address matched a
+   * household they already had.
+   */
+  describe("the quick-add box", () => {
+    it("is clean reporting all five outcomes at once", async () => {
+      const host = await createUser({ email: "host@example.test" });
+      const event = await createEvent(host.id, { title: "Diwali at ours" });
+
+      // A household holding one of the addresses, not yet invited: a match.
+      const patels = await createFamily(host.id, { name: "The Patels" });
+      await createFamilyMember(patels.id, {
+        name: "Ravi",
+        email: "ravi@example.test",
+      });
+
+      // And one already on the guest list.
+      const okonkwos = await createFamily(host.id, { name: "The Okonkwos" });
+      await createFamilyMember(okonkwos.id, {
+        name: "Ada",
+        email: "ada@example.test",
+      });
+      jar.token = host.token;
+      await redirectOf(() =>
+        inviteFamiliesAction(
+          formData({ eventId: event.id, familyId: okonkwos.id }),
+        ),
+      );
+
+      const destination = await redirectOf(() =>
+        inviteByEmailAction(
+          formData({
+            eventId: event.id,
+            addresses: [
+              "ravi@example.test", // matched
+              "ada@example.test", // already invited
+              "sam@example.test", // created
+              "SAM@example.test", // repeated
+              "nope(at)example.test", // rejected
+            ].join("\n"),
+          }),
+        ),
+      );
+      const nonce =
+        new URL(destination, "http://localhost").searchParams.get("report") ??
+        "";
+
+      await expectNoViolations(
+        "invitations, quick-add report",
+        await invitations(event.id, host.token, { report: nonce }),
+      );
+    });
+
+    it("is clean on each refusal that belongs to the box", async () => {
+      const host = await createUser();
+      const event = await createEvent(host.id);
+      for (const error of ["no-addresses", "too-many", "forbidden"]) {
+        await expectNoViolations(
+          `invitations, error=${error}`,
+          await invitations(event.id, host.token, { error }),
+        );
+      }
+    });
   });
 });
 
