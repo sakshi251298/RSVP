@@ -488,8 +488,37 @@ describe("the host dashboard meets WCAG 2.2 AA (automated)", () => {
     await respond(okonkwos.responseToken, allSay(okonkwos.members, "NO"));
     await respond(lindqvists.responseToken, allSay(lindqvists.members, "MAYBE"));
 
+    // KAN-46's new states, so every one of them is in the audited page: a
+    // household partly answered, one with a retired member who had answered,
+    // and an unlisted guest whose row is a typed number.
+    const bergs = await household(event.id, "The Bergs", ["Olga", "Sven", "Liv"]);
+    await respond(bergs.responseToken, {
+      attendance: [{ memberId: bergs.members[0].id, status: "YES" }],
+    });
+    const lunds = await household(event.id, "The Lunds", ["Inge", "Per"]);
+    await respond(lunds.responseToken, allSay(lunds.members, "YES"));
+    const { getDb } = await import("@/db/client");
+    const { familyMembers } = await import("@/db/schema");
+    const { eq } = await import("drizzle-orm");
+    await getDb()
+      .update(familyMembers)
+      .set({ isActive: false })
+      .where(eq(familyMembers.id, lunds.members[1].id));
+    const { deriveToken } = await import("@/lib/tokens");
+    await respond(
+      deriveToken("event-general", event.id, event.generalLinkTokenVersion),
+      { status: "YES", partySize: 3, householdName: "The Okonkwo Cousins" },
+    );
+
     return { host, event };
   }
+
+  it("is clean with the partly-answered filter applied", async () => {
+    const { host, event } = await populated();
+    const html = await dashboard(event.id, host.token, { status: "PARTIAL" });
+    expect(html).toContain("The Bergs");
+    await expectNoViolations("dashboard, partly answered filter", html);
+  });
 
   it("is clean with a full guest list", async () => {
     const { host, event } = await populated();

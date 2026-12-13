@@ -3,6 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import DashboardPage from "@/app/host/events/[id]/dashboard/page";
 import { POST as SUBMIT } from "@/app/api/v1/public/invitations/[token]/rsvp/route";
 import { callJson } from "../helpers/call";
+import { eq } from "drizzle-orm";
+import { getDb } from "@/db/client";
+import { familyMembers } from "@/db/schema";
+import { deriveToken } from "@/lib/tokens";
 import {
   createUser,
   createSession,
@@ -240,7 +244,12 @@ describe("the host dashboard page", () => {
     const html = await render(event.id, { token: host.token });
 
     expect(html).toContain("The Patels");
-    expect(html).toContain("Asha, Ravi, Mira, Dev");
+    // KAN-46: the household's people are listed one by one, each with their own
+    // state, instead of as one comma-joined line of who is coming.
+    const text = readable(html);
+    for (const name of ["Asha", "Ravi", "Mira", "Dev"]) {
+      expect(text).toContain(`${name} Coming`);
+    }
     expect(html).toContain("Bringing dessert.");
     // A household that has not answered is listed, not omitted.
     expect(html).toContain("The Novaks");
@@ -319,5 +328,110 @@ describe("the host dashboard page", () => {
     expect(await redirectedTo(event.id, { token: expired })).toBe(
       `/signin?next=${encodeURIComponent(`/host/events/${event.id}/dashboard`)}`,
     );
+  });
+});
+
+describe("the host dashboard page, by person", () => {
+  async function partlyAnswered() {
+    const host = await createUser();
+    const event = await createEvent(host.id, { title: "Diwali at the Patels" });
+    const patels = await household(event.id, "The Patels", ["Asha", "Ravi", "Mira", "Dev"]);
+    const novaks = await household(event.id, "The Novaks", ["Jana", "Petr"]);
+    await respond(patels.responseToken, {
+      attendance: [
+        { memberId: patels.members[0].id, status: "YES" },
+        { memberId: patels.members[1].id, status: "NO" },
+        { memberId: patels.members[2].id, status: "MAYBE" },
+      ],
+    });
+    return { host, event, patels, novaks };
+  }
+
+  it("shows each person's own state, with 'not yet answered' for the silent ones", async () => {
+    const { host, event } = await partlyAnswered();
+    const text = readable(await render(event.id, { token: host.token }));
+
+    expect(text).toContain("Asha Coming");
+    expect(text).toContain("Ravi Not coming");
+    expect(text).toContain("Mira Maybe");
+    expect(text).toContain("Dev Not yet answered");
+    expect(text).toContain("Jana Not yet answered");
+  });
+
+  it("marks a partly answered household as such and names who has not replied", async () => {
+    const { host, event } = await partlyAnswered();
+    const text = readable(await render(event.id, { token: host.token }));
+
+    expect(text).toContain("Partly answered");
+    expect(text).toContain("3 of 4 people have answered");
+    expect(text).toContain("Still to hear from Dev");
+    // A household nobody has answered for is silent, not partly answered.
+    expect(text).toContain("0 of 2 people have answered");
+    expect(text).toContain("Still to hear from Jana, Petr");
+  });
+
+  it("counts the people still to hear from, in people, and the households they are in, in households", async () => {
+    const { host, event } = await partlyAnswered();
+    const text = readable(await render(event.id, { token: host.token }));
+
+    // Dev, Jana and Petr: three people, in two households.
+    expect(text).toContain("Not yet answered 3 people");
+    expect(text).toContain("In 2 households");
+    expect(text).not.toContain("Not yet answered 3 households");
+  });
+
+  it("says people with the unit on each household's own figures", async () => {
+    const { host, event } = await partlyAnswered();
+    const text = readable(await render(event.id, { token: host.token }));
+
+    expect(text).toContain("Coming 1 person");
+    expect(text).toContain("Maybe 1 person");
+  });
+
+  it("reads an unlisted guest as a typed number, side by side with listed households", async () => {
+    const { host, event } = await partlyAnswered();
+    const generalLink = deriveToken("event-general", event.id, event.generalLinkTokenVersion);
+    const result = await callJson(SUBMIT, {
+      url: `/api/v1/public/invitations/${generalLink}/rsvp`,
+      method: "POST",
+      params: { token: generalLink },
+      json: { status: "YES", partySize: 3, householdName: "The Okonkwos" },
+      ip: "198.51.100.77",
+    });
+    expect(result.status).toBeLessThan(300);
+
+    const text = readable(await render(event.id, { token: host.token }));
+    expect(text).toContain("The Okonkwos");
+    expect(text).toContain("Party of 3 people");
+    expect(text).toContain("typed by the guest");
+    expect(text).toContain("Via the general link");
+    // Never presented as if somebody were still to reply, nor as a bug.
+    expect(text).not.toContain("Still to hear from The Okonkwos");
+    expect(text).not.toMatch(/Okonkwos[^]*0 of 0 people/);
+    // And the caterer's figure includes them: 1 + 3 confirmed.
+    expect(text).toContain("Confirmed 4 people");
+  });
+
+  it("offers the partly-answered filter beside the others", async () => {
+    const { host, event } = await partlyAnswered();
+    const html = await render(event.id, { token: host.token }, { status: "PARTIAL" });
+    expect(html).toContain('value="PARTIAL"');
+    expect(html).toContain("The Patels");
+    expect(html).not.toContain("The Novaks");
+  });
+
+  it("marks a retired member who answered, and does not wait on them", async () => {
+    const host = await createUser();
+    const event = await createEvent(host.id, { title: "Retire" });
+    const h = await household(event.id, "The Patels", ["Asha", "Ravi"]);
+    await respond(h.responseToken, allSay(h.members, "YES"));
+    await getDb()
+      .update(familyMembers)
+      .set({ isActive: false })
+      .where(eq(familyMembers.id, h.members[1].id));
+    const text = readable(await render(event.id, { token: host.token }));
+    expect(text).toContain("Ravi Coming Removed from household");
+    expect(text).not.toContain("Still to hear from");
+    expect(text).toContain("Not yet answered 0 people");
   });
 });
