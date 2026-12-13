@@ -4,6 +4,9 @@ import InvitePage from "@/app/invite/[token]/page";
 import NotFound from "@/app/invite/[token]/not-found";
 import { deriveToken } from "@/lib/tokens";
 import { submitRsvp } from "@/services/submit-rsvp";
+import { getDb } from "@/db/client";
+import { familyMembers } from "@/db/schema";
+import { asc, eq } from "drizzle-orm";
 import {
   createUser,
   createFamily,
@@ -25,6 +28,25 @@ async function render(token: string): Promise<string> {
   return renderToStaticMarkup(element);
 }
 
+/** The household's member rows, in the order the page asks about them. */
+async function listMemberRows(familyId: string) {
+  return getDb()
+    .select({
+      id: familyMembers.id,
+      name: familyMembers.name,
+      isPrimary: familyMembers.isPrimary,
+    })
+    .from(familyMembers)
+    .where(eq(familyMembers.familyId, familyId))
+    .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id));
+}
+
+/** Which members the rendered form actually asked about. */
+async function listMembers(familyId: string, html: string) {
+  const rows = await listMemberRows(familyId);
+  return rows.filter((m) => html.includes(`attendance:${m.id}`));
+}
+
 async function invitedHousehold(
   overrides: Parameters<typeof createEvent>[1] = {},
 ) {
@@ -43,8 +65,11 @@ async function invitedHousehold(
   const family = await createFamily(guest.id, { name: "The Patels" });
   await createFamilyMember(family.id, { name: "Asha" });
   await createFamilyMember(family.id, { name: "Ravi" });
-  const { token, responseToken } = await createInvitation(event.id, family.id);
-  return { event, family, token, responseToken };
+  const { token, responseToken, linkFor } = await createInvitation(
+    event.id,
+    family.id,
+  );
+  return { event, family, token, responseToken, linkFor };
 }
 
 describe("the invitation page", () => {
@@ -70,20 +95,62 @@ describe("the invitation page", () => {
   });
 
   /**
-   * The wording the whole party-size rule rests on. A household of four enters
-   * 4, and the only thing standing between that and a catering shortfall is
-   * this phrase being on the page in words.
+   * The wording the whole party-size rule rests on. A guest who typed 4 and a
+   * host who catered for 3 is the failure this phrase prevents — but only a
+   * guest who *types a number* can make it, and since KAN-44 that is only the
+   * general link. A listed household is asked about named people instead, so
+   * the sentence appears exactly where the number is asked for and nowhere
+   * else: on a per-member form it would be asking about a field that is not
+   * there.
    */
-  it("says 'including yourself' next to the party size field", async () => {
-    const html = await render((await invitedHousehold()).responseToken);
-    expect(html.toLowerCase()).toContain("including yourself");
+  it("says 'including yourself' where a guest types a number, and only there", async () => {
+    const host = await createUser();
+    const event = await createEvent(host.id, { title: "Block party" });
+    const general = deriveToken(
+      "event-general",
+      event.id,
+      event.generalLinkTokenVersion,
+    );
+    expect((await render(general)).toLowerCase()).toContain("including yourself");
+
+    const listed = await render((await invitedHousehold()).responseToken);
+    expect(listed.toLowerCase()).not.toContain("including yourself");
   });
 
-  it("pre-fills the household's known members", async () => {
-    const html = await render((await invitedHousehold()).responseToken);
-    expect(html).toContain('value="Asha"');
-    expect(html).toContain('value="Ravi"');
+  it("asks the main member about each person in the household by name", async () => {
+    const { family, responseToken } = await invitedHousehold();
+    const html = await render(responseToken);
+
+    // Names as legends over their own choices now, not as values in a row of
+    // free-text boxes: the household is known, so the page asks about people
+    // rather than asking the guest to retype them.
+    expect(html).toContain("Asha");
+    expect(html).toContain("Ravi");
     expect(html).toContain("The Patels");
+    expect(html).not.toContain('value="Asha"');
+
+    // One radio group per person, each named for that person, so the answers
+    // arrive as "who said what" and not as a single household verdict.
+    const members = await listMembers(family.id, html);
+    expect(members).toHaveLength(2);
+  });
+
+  it("asks an ordinary member about themselves and nobody else", async () => {
+    const { family, linkFor } = await invitedHousehold();
+    const asha = (await listMemberRows(family.id)).find((m) => !m.isPrimary);
+    if (!asha) throw new Error("expected a non-primary member");
+
+    const html = await render(linkFor(asha.id)!);
+
+    expect(html).toContain(`attendance:${asha.id}`);
+    expect(html).toContain(`${asha.name} (you)`);
+    // Their credential cannot write anybody else's row, so the page does not
+    // render a control the server would refuse.
+    for (const other of (await listMemberRows(family.id)).filter(
+      (m) => m.id !== asha.id,
+    )) {
+      expect(html).not.toContain(`attendance:${other.id}`);
+    }
   });
 
   it("takes a message for the host", async () => {
@@ -161,19 +228,51 @@ describe("the two links show the same event and offer different powers", () => {
 
     expect(html).toContain("Diwali at the Patels");
     expect(html).not.toContain('value="MAYBE"');
-    // And says why, rather than leaving a guest hunting for a missing form.
-    expect(html.toLowerCase()).toContain("set up your household");
+    /*
+      And says why, rather than leaving a guest hunting for a missing form.
+      The reason changed with the model: it used to be "whoever set up your
+      household holds the one link that answers", which was the defect — that
+      person is the host. It is now that everybody was sent one of their own.
+    */
+    expect(html.toLowerCase()).toContain("link of their own that can answer");
   });
 
-  it("shows a member the answer their household has already given", async () => {
-    const { token, responseToken } = await invitedHousehold();
-    await submitRsvp({ token: responseToken, status: "YES", partySize: 2 });
+  it("shows a member who in their household has said what", async () => {
+    const { family, token, responseToken } = await invitedHousehold();
+    const rows = await listMemberRows(family.id);
+    const main = rows.find((m) => m.isPrimary)!;
+    const other = rows.find((m) => !m.isPrimary)!;
+
+    await submitRsvp({
+      token: responseToken,
+      attendance: [
+        { memberId: main.id, status: "YES" },
+        { memberId: other.id, status: "MAYBE" },
+      ],
+    });
 
     const html = await render(token);
+    // Per person, because that is what an answer is now: one word for the
+    // household would have hidden the MAYBE.
+    expect(html).toContain("Answers so far");
     expect(html).toContain("YES");
+    expect(html).toContain("MAYBE");
+    expect(html).toContain(main.name);
+    expect(html).toContain(other.name);
   });
 
-  it("opens the editor for the owner's response link", async () => {
+  it("names who has not answered yet, so a gap is visible rather than absent", async () => {
+    const { family, token, responseToken } = await invitedHousehold();
+    const main = (await listMemberRows(family.id)).find((m) => m.isPrimary)!;
+
+    await submitRsvp({ token: responseToken, status: "YES" });
+
+    const html = await render(token);
+    expect(html).toContain(main.name);
+    expect(html).toContain("Not yet answered");
+  });
+
+  it("opens the editor for a member's own response link", async () => {
     const { responseToken } = await invitedHousehold();
     const html = await render(responseToken);
 

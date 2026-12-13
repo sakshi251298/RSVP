@@ -146,9 +146,12 @@ describe("the invitation screen", () => {
     expect(html).toContain("asha@example.test");
   });
 
-  it("names the owner's own address as the response-link recipient when they are not a member", async () => {
-    // A household is a list of relatives, not of accounts: the owner commonly
-    // lists none of their own addresses. They still hold the response link.
+  it("sends the household's owner nothing, and shows their address nowhere", async () => {
+    // This asserted the opposite until KAN-44, and that was the defect: a
+    // household is a list of relatives, not of accounts, so when a host builds
+    // households for their guests the owner *is* the host. Mailing the
+    // response credential to `families.owner_id` handed the host the guests'
+    // answer and left the guests unable to give their own.
     const host = await createUser({ email: "host@example.test" });
     const event = await createEvent(host.id);
     const patels = await createFamily(host.id, { name: "The Patels" });
@@ -159,11 +162,13 @@ describe("the invitation screen", () => {
       inviteFamiliesAction(form({ eventId: event.id, familyId: patels.id })),
     );
 
-    const ownerMessages = outbox.to("host@example.test");
-    expect(ownerMessages).toHaveLength(1);
+    expect(outbox.to("host@example.test")).toHaveLength(0);
+    // Ravi, who is actually invited, got his own credential instead.
+    expect(outbox.to("ravi@example.test")).toHaveLength(1);
 
     const html = await render(event.id, { token: host.token });
-    expect(html).toContain("host@example.test");
+    expect(html).not.toContain("host@example.test");
+    expect(html).toContain("ravi@example.test");
   });
 
   it("does not offer another host's households", async () => {
@@ -219,21 +224,23 @@ describe("the two link kinds", () => {
     const html = await render(event.id, { token: host.token });
 
     expect(html).toContain("Household view link");
-    expect(html).toContain("Response link");
+    // One response link per person now, each headed with whose it is.
+    expect(html).toContain("Response link — Ravi");
     // The view link's limit, stated.
     expect(html).toContain("cannot answer");
-    // The response link's danger, stated.
-    expect(html).toContain("overwrite the household");
+    // The response link's danger, stated — Ravi is the household's main member,
+    // so his reaches everyone.
+    expect(html).toContain("answer for the whole household");
 
     // The copy buttons are not interchangeable either: a host copying by voice
-    // or through a screen reader has to be able to name the one they want.
+    // or through a screen reader has to be able to name the one they want, and
+    // "the response link" is no longer a thing a household has only one of.
     expect(html).toContain("Copy view link");
-    expect(html).toContain("Copy response link");
     expect(html).toContain("Copy view link for The Patels");
-    expect(html).toContain("Copy response link for The Patels");
+    expect(html).toContain("Copy response link for Ravi");
   });
 
-  it("issues two genuinely different tokens", async () => {
+  it("issues genuinely different tokens, one credential per member", async () => {
     const { host, event, patels } = await invited();
 
     const guests = await listInvitations(event.id, host.id);
@@ -242,14 +249,17 @@ describe("the two link kinds", () => {
 
     expect(invitation.familyId).toBe(patels.id);
     expect(invitation.invitationToken).toBeTruthy();
-    expect(invitation.responseToken).toBeTruthy();
-    // If these were ever the same value, every member who could view could
-    // also answer, and the labels above would be a lie.
-    expect(invitation.invitationToken).not.toBe(invitation.responseToken);
+    expect(invitation.memberLinks).toHaveLength(1);
+    const [ravi] = invitation.memberLinks;
+    expect(ravi.name).toBe("Ravi");
+    expect(ravi.responseToken).toBeTruthy();
+    // If the view token were ever a response token, every member who could
+    // view could also answer, and the labels above would be a lie.
+    expect(invitation.invitationToken).not.toBe(ravi.responseToken);
 
     const html = await render(event.id, { token: host.token });
     expect(html).toContain(`/invite/${invitation.invitationToken}`);
-    expect(html).toContain(`/invite/${invitation.responseToken}`);
+    expect(html).toContain(`/invite/${ravi.responseToken}`);
   });
 
   it("offers the event's general link, marked public", async () => {
@@ -330,7 +340,9 @@ describe("revoking an invitation", () => {
     expect(html).toContain("Revoked");
     // And its links are gone from the page, because they no longer work.
     expect(html).not.toContain(`/invite/${invitation.invitationToken}`);
-    expect(html).not.toContain(`/invite/${invitation.responseToken}`);
+    for (const link of guests.value[0].memberLinks) {
+      expect(html).not.toContain(`/invite/${link.responseToken}`);
+    }
     // The way back is offered.
     expect(html).toContain("Invite again");
   });
@@ -413,7 +425,11 @@ describe("re-sending an invitation", () => {
     expect(second.value).toHaveLength(1);
     // The link already in Ravi's inbox still works: it is the same token.
     expect(second.value[0].invitationToken).toBe(first.value[0].invitationToken);
-    expect(second.value[0].responseToken).toBe(first.value[0].responseToken);
+    // And so does each member's own response link.
+    expect(second.value[0].memberLinks.map((l) => l.responseToken)).toEqual(
+      first.value[0].memberLinks.map((l) => l.responseToken),
+    );
+    expect(first.value[0].memberLinks).toHaveLength(1);
     // But the mail went again, which is what the host asked for.
     expect(outbox.sent.length).toBeGreaterThan(sentFirst);
   });

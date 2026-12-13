@@ -68,17 +68,19 @@ describe("inviting by email address", () => {
 
     /*
       The invitation was sent, not merely recorded — and it went out exactly as
-      a tick-box household's does. The member gets the household's view link;
-      the owner's response credential goes to the owner, who is the host, as it
-      does for every household a host invites (`inviteFamily` only ever accepts
-      a household the host owns, so owner and host are the same account there
-      too). That sameness is the point of this feature: nothing downstream
-      needs to know these arrived differently.
+      a tick-box household's does. Since KAN-44 that means one message, to the
+      one person invited, carrying that person's own response credential. The
+      host gets nothing: owner and host are the same account for every
+      household a host builds, which is precisely why mailing the owner used to
+      mean mailing the host and leaving sam unable to answer. That sameness
+      across the two entry points is still the point of this feature — nothing
+      downstream needs to know these arrived differently.
     */
-    expect(outbox.sent.map((m) => m.to).sort()).toEqual([
-      "host@example.test",
+    expect(outbox.sent.map((m) => m.to).sort()).toEqual(["sam@example.test"]);
+    expect(guests.value[0].memberLinks.map((l) => l.email)).toEqual([
       "sam@example.test",
     ]);
+    expect(guests.value[0].memberLinks[0].isPrimary).toBe(true);
   });
 });
 
@@ -355,9 +357,11 @@ describe("the household a quick-add leaves behind", () => {
     const before = await listInvitations(event.id, user.id);
     if (!before.ok) return;
     const token = before.value[0].invitationToken;
-    const responseToken = before.value[0].responseToken;
+    const samLink = before.value[0].memberLinks.find(
+      (l) => l.email === "sam@example.test",
+    );
     expect(token).toBeTruthy();
-    expect(responseToken).toBeTruthy();
+    expect(samLink?.responseToken).toBeTruthy();
     expect(before.value[0].source).toBe("HOST");
 
     const renamed = await renameFamily(first.familyId, user.id, "The Okonkwos");
@@ -369,10 +373,20 @@ describe("the household a quick-add leaves behind", () => {
 
     const after = await listInvitations(event.id, user.id);
     if (!after.ok) return;
-    // Renaming the household and adding to it does not rotate either link, so
-    // the message already in sam's inbox still opens the invitation.
+    // Renaming the household and adding to it does not rotate any link, so the
+    // message already in sam's inbox still opens the invitation — and still
+    // answers it.
     expect(after.value[0].invitationToken).toBe(token);
-    expect(after.value[0].responseToken).toBe(responseToken);
+    expect(
+      after.value[0].memberLinks.find((l) => l.email === "sam@example.test")
+        ?.responseToken,
+    ).toBe(samLink?.responseToken);
+    // Ada, added after the invitation went out, has no credential until the
+    // host sends again: `issueMemberCredentials` runs on invite, not on
+    // `addMember`.
+    expect(after.value[0].memberLinks.map((l) => l.email)).toEqual([
+      "sam@example.test",
+    ]);
     expect(after.value[0].familyName).toBe("The Okonkwos");
     expect(after.value[0].members.withEmail.map((m) => m.email)).toEqual([
       "sam@example.test",

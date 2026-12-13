@@ -5,6 +5,7 @@ import {
   familyMembers,
   invitations,
   events,
+  rsvpAttendance,
   rsvpAttendees,
   rsvps,
 } from "@/db/schema";
@@ -355,10 +356,19 @@ export type RemoveMemberOutcome =
  * they stop counting toward future invitations and stay intelligible in past
  * ones.
  *
- * "Referenced by an RSVP" is decided on `rsvp_attendees.family_member_id`,
- * which the submit path populates from the answering household's active
- * members. It is identity, not spelling, and both directions of that matter in
- * a product about families:
+ * "Referenced by an RSVP" is decided on two things since KAN-44, and the first
+ * is now the usual one:
+ *
+ *   - an **`rsvp_attendance`** row, which *is* this member's own answer to an
+ *     event. Hard-deleting the member would cascade that answer away and the
+ *     host's headcount would quietly drop by one, with no record of whose
+ *     answer went missing.
+ *   - **`rsvp_attendees.family_member_id`**, which the party-size path
+ *     populates from the answering household's active members. It is still the
+ *     record for unlisted guests and for answers given before this ticket.
+ *
+ * Both are identity, not spelling, and both directions of that matter in a
+ * product about families:
  *
  *   - two members called "Ravi Patel" are the normal case, not a corner one,
  *     and deleting the namesake the RSVP never counted must not retire the one
@@ -382,7 +392,13 @@ export async function removeMember(
   const member = await ownedMember(familyId, memberId, ownerId);
   if (!member) return { ok: false, reason: "NOT_FOUND" };
 
-  const referenced = await getDb()
+  const answered = await getDb()
+    .select({ id: rsvpAttendance.id })
+    .from(rsvpAttendance)
+    .where(eq(rsvpAttendance.familyMemberId, memberId))
+    .limit(1);
+
+  const referenced = answered.length > 0 ? answered : await getDb()
     .select({ id: rsvpAttendees.id })
     .from(rsvpAttendees)
     .innerJoin(rsvps, eq(rsvps.id, rsvpAttendees.rsvpId))
