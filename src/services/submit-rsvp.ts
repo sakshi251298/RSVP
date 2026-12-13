@@ -1,7 +1,11 @@
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { familyMembers, rsvpAttendees, rsvps } from "@/db/schema";
-import { validateMemberAttendance, validateRsvp } from "@/domain/rsvp-validation";
+import {
+  eventAcceptsAnswers,
+  validateMemberAttendance,
+  validateRsvp,
+} from "@/domain/rsvp-validation";
 import type { RsvpRejection } from "@/domain/rsvp-validation";
 import {
   createAdHocHousehold,
@@ -176,6 +180,15 @@ async function submitAttendance(
   now: Date,
 ): Promise<SubmitRsvpResult> {
   const db = getDb();
+
+  /**
+   * Whether the event takes answers at all, before anything about the shape of
+   * this one. A guest whose event was cancelled an hour ago should be told
+   * that, not corrected on which fields their form sent: the cancellation is
+   * the fact they need, and it is true whatever the body looked like.
+   */
+  const gate = eventAcceptsAnswers(resolved.event, now);
+  if (gate) return refuse(gate.code, gate.message);
 
   if (input.partySize !== undefined && input.partySize !== null) {
     return refuse(

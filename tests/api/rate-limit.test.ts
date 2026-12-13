@@ -6,6 +6,7 @@ import { callJson } from "../helpers/call";
 import {
   createUser,
   createFamily,
+  createFamilyMember,
   createEvent,
   createInvitation,
 } from "../helpers/factories";
@@ -24,8 +25,10 @@ async function invited() {
   const guest = await createUser();
   const event = await createEvent(host.id);
   const family = await createFamily(guest.id, { name: "The Patels" });
+  // Somebody has to be in the household for anybody to hold a credential.
+  const asha = await createFamilyMember(family.id, { name: "Asha" });
   const { responseToken } = await createInvitation(event.id, family.id);
-  return { responseToken };
+  return { asha, responseToken };
 }
 
 const submit = (token: string, ip: string) =>
@@ -33,7 +36,7 @@ const submit = (token: string, ip: string) =>
     url: `/api/v1/public/invitations/${token}/rsvp`,
     method: "POST",
     params: { token },
-    json: { status: "YES", partySize: 2 },
+    json: { status: "YES" },
     ip,
   });
 
@@ -42,7 +45,7 @@ const edit = (token: string, ip: string) =>
     url: `/api/v1/public/rsvp/${token}`,
     method: "PATCH",
     params: { token },
-    json: { status: "MAYBE", partySize: 2 },
+    json: { status: "MAYBE" },
     ip,
   });
 
@@ -75,7 +78,7 @@ describe("rate limiting the public endpoints", () => {
       url: `/api/v1/public/invitations/${responseToken}/rsvp`,
       method: "POST",
       params: { token: responseToken },
-      json: { status: "YES", partySize: 2 },
+      json: { status: "YES" },
       ip: "198.51.100.21",
     });
     expect(response.status).toBe(429);

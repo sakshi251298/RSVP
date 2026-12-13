@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { POST } from "@/app/invite/[token]/respond/route";
 import InvitePage from "@/app/invite/[token]/page";
 import { getDb } from "@/db/client";
-import { rsvps } from "@/db/schema";
+import { rsvpAttendance, rsvps } from "@/db/schema";
 import { deriveToken } from "@/lib/tokens";
 import { buildRequest } from "../helpers/call";
 import {
@@ -42,9 +42,32 @@ async function invited(overrides: Parameters<typeof createEvent>[1] = {}) {
     ...overrides,
   });
   const family = await createFamily(guest.id, { name: "The Patels" });
-  await createFamilyMember(family.id, { name: "Asha" });
+  const asha = await createFamilyMember(family.id, { name: "Asha" });
+  const ravi = await createFamilyMember(family.id, { name: "Ravi" });
   const { token, responseToken } = await createInvitation(event.id, family.id);
-  return { event, family, token, responseToken };
+  return { event, family, asha, ravi, token, responseToken };
+}
+
+/**
+ * The event's general link, which is where a guest still types a number: the
+ * party-size fields are on that form alone, because a listed household's
+ * people are named and are asked about one at a time.
+ */
+async function generalLink(overrides: Parameters<typeof createEvent>[1] = {}) {
+  const host = await createUser();
+  const event = await createEvent(host.id, {
+    title: "Block party",
+    maxPartySize: 8,
+    ...overrides,
+  });
+  return {
+    event,
+    token: deriveToken(
+      "event-general",
+      event.id,
+      event.generalLinkTokenVersion,
+    ),
+  };
 }
 
 /** A browser form post: urlencoded, no JSON, no JavaScript. */
@@ -87,15 +110,12 @@ describe("the form a guest can submit with scripting disabled", () => {
     expect(html).toContain('type="submit"');
   });
 
-  it("saves a household's answer from a urlencoded post", async () => {
-    const { event, family, responseToken } = await invited();
+  it("saves a household's answer, person by person, from a urlencoded post", async () => {
+    const { event, family, asha, ravi, responseToken } = await invited();
 
     const response = await postForm(responseToken, [
-      ["status", "YES"],
-      ["partySize", "3"],
-      ["attendeeName", "Asha"],
-      ["attendeeName", "Ravi"],
-      ["attendeeName", "Meera"],
+      [`attendance:${asha.id}`, "YES"],
+      [`attendance:${ravi.id}`, "MAYBE"],
       ["message", "Bringing dessert"],
     ]);
 
@@ -109,14 +129,56 @@ describe("the form a guest can submit with scripting disabled", () => {
       .from(rsvps)
       .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
     expect(saved.status).toBe("YES");
-    expect(saved.partySize).toBe(3);
+    expect(saved.answerShape).toBe("PER_MEMBER");
     expect(saved.message).toBe("Bringing dessert");
+
+    const rows = await getDb()
+      .select({
+        memberId: rsvpAttendance.familyMemberId,
+        status: rsvpAttendance.status,
+      })
+      .from(rsvpAttendance)
+      .where(eq(rsvpAttendance.rsvpId, saved.id));
+    expect(Object.fromEntries(rows.map((r) => [r.memberId, r.status]))).toEqual({
+      [asha.id]: "YES",
+      [ravi.id]: "MAYBE",
+    });
   });
 
-  it("drops blank name rows rather than refusing the answer", async () => {
-    const { event, family, responseToken } = await invited();
+  /**
+   * The reason the listed-household form can be a column of plain radio groups
+   * with no client code: a member nobody touched sends nothing at all, and
+   * nothing means "has not answered" rather than a status. A main member who
+   * answers for one child and leaves the other alone must not thereby declare
+   * anything about the second.
+   */
+  it("leaves a member the form did not answer for untouched", async () => {
+    const { asha, ravi, responseToken } = await invited();
 
     const response = await postForm(responseToken, [
+      [`attendance:${asha.id}`, "YES"],
+      [`attendance:${ravi.id}`, ""],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain("sent=1");
+
+    const answered = await getDb()
+      .select({ memberId: rsvpAttendance.familyMemberId })
+      .from(rsvpAttendance)
+      .where(eq(rsvpAttendance.familyMemberId, asha.id));
+    expect(answered).toHaveLength(1);
+    const silent = await getDb()
+      .select({ memberId: rsvpAttendance.familyMemberId })
+      .from(rsvpAttendance)
+      .where(eq(rsvpAttendance.familyMemberId, ravi.id));
+    expect(silent).toHaveLength(0);
+  });
+
+  it("drops a general-link guest's blank name rows rather than refusing", async () => {
+    const { event, token } = await generalLink();
+
+    const response = await postForm(token, [
       ["status", "YES"],
       ["partySize", "1"],
       ["attendeeName", "Asha"],
@@ -129,7 +191,7 @@ describe("the form a guest can submit with scripting disabled", () => {
     const [saved] = await getDb()
       .select()
       .from(rsvps)
-      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
+      .where(eq(rsvps.eventId, event.id));
     expect(saved.partySize).toBe(1);
   });
 
@@ -157,31 +219,53 @@ describe("the form a guest can submit with scripting disabled", () => {
   });
 
   it("sends a broken rule back to the form, naming it, and writes nothing", async () => {
-    const { event, family, responseToken } = await invited({ maxPartySize: 4 });
+    const { event, token } = await generalLink({ maxPartySize: 4 });
 
-    const response = await postForm(responseToken, [
+    const response = await postForm(token, [
       ["status", "YES"],
       ["partySize", "9"],
     ]);
 
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe(
-      `/invite/${responseToken}?error=PARTY_SIZE_ABOVE_MAXIMUM`,
+      `/invite/${token}?error=PARTY_SIZE_ABOVE_MAXIMUM`,
     );
 
     const rows = await getDb()
       .select()
       .from(rsvps)
-      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
+      .where(eq(rsvps.eventId, event.id));
     expect(rows).toHaveLength(0);
+  });
+
+  /**
+   * A hand-made post, since the listed-household form carries no such field.
+   * The per-person branch of this adapter forwards no party fields at all, so
+   * the stray number is dropped at the door and the answer stands on its own —
+   * it never reaches the service, which would refuse it outright.
+   */
+  it("ignores a party size smuggled into a per-person post", async () => {
+    const { event, asha, responseToken } = await invited({ maxPartySize: 4 });
+
+    const response = await postForm(responseToken, [
+      [`attendance:${asha.id}`, "YES"],
+      ["partySize", "9"],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain("sent=1");
+
+    const [saved] = await getDb()
+      .select()
+      .from(rsvps)
+      .where(eq(rsvps.eventId, event.id));
+    expect(saved.answerShape).toBe("PER_MEMBER");
+    expect(saved.partySize).toBeNull();
   });
 
   it("refuses a post from the household's view link", async () => {
     const { token } = await invited();
-    const response = await postForm(token, [
-      ["status", "YES"],
-      ["partySize", "1"],
-    ]);
+    const response = await postForm(token, [["status", "YES"]]);
 
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toContain(
@@ -197,9 +281,9 @@ describe("the form a guest can submit with scripting disabled", () => {
    * form's client code has always done before posting.
    */
   it("accepts a no that still carries the pre-filled numbers", async () => {
-    const { event, family, responseToken } = await invited();
+    const { event, token } = await generalLink();
 
-    const response = await postForm(responseToken, [
+    const response = await postForm(token, [
       ["status", "NO"],
       ["partySize", "3"],
       ["attendeeName", "Asha"],
@@ -212,7 +296,7 @@ describe("the form a guest can submit with scripting disabled", () => {
     const [saved] = await getDb()
       .select()
       .from(rsvps)
-      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
+      .where(eq(rsvps.eventId, event.id));
     expect(saved.status).toBe("NO");
     expect(saved.partySize).toBe(0);
   });
@@ -237,9 +321,9 @@ describe("the form a guest can submit with scripting disabled", () => {
   });
 
   it("treats a blank party size as 'not sure yet' rather than zero", async () => {
-    const { event, family, responseToken } = await invited();
+    const { event, token } = await generalLink();
 
-    const response = await postForm(responseToken, [
+    const response = await postForm(token, [
       ["status", "MAYBE"],
       ["partySize", ""],
     ]);
@@ -249,7 +333,7 @@ describe("the form a guest can submit with scripting disabled", () => {
     const [saved] = await getDb()
       .select()
       .from(rsvps)
-      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.familyId, family.id)));
+      .where(eq(rsvps.eventId, event.id));
     expect(saved.status).toBe("MAYBE");
     expect(saved.partySize).toBeNull();
   });
@@ -257,11 +341,8 @@ describe("the form a guest can submit with scripting disabled", () => {
 
 describe("what the page says after a post, with no client code to say it", () => {
   it("confirms a saved answer on the page the redirect lands on", async () => {
-    const { responseToken } = await invited();
-    await postForm(responseToken, [
-      ["status", "YES"],
-      ["partySize", "2"],
-    ]);
+    const { asha, responseToken } = await invited();
+    await postForm(responseToken, [[`attendance:${asha.id}`, "YES"]]);
 
     const html = await render(responseToken, { sent: "1" });
     expect(html.toLowerCase()).toContain("saved");
@@ -270,8 +351,8 @@ describe("what the page says after a post, with no client code to say it", () =>
   });
 
   it("explains a refusal in the guest's words, not a code", async () => {
-    const { responseToken } = await invited({ maxPartySize: 4 });
-    const html = await render(responseToken, {
+    const { token } = await generalLink({ maxPartySize: 4 });
+    const html = await render(token, {
       error: "PARTY_SIZE_ABOVE_MAXIMUM",
     });
 
