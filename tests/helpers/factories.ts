@@ -11,9 +11,11 @@ import {
   invitations,
   rsvpTokens,
   rsvps,
+  rsvpAttendance,
   type UserRole,
 } from "@/db/schema";
 import { deriveToken, generateToken, hashToken } from "@/lib/tokens";
+import { householdStatus } from "@/domain/headcount";
 
 /**
  * Factories insert real rows through the real client. Nothing here is a stub:
@@ -281,21 +283,64 @@ export async function createFamilyMember(
  * going through the endpoint for each one would drag a deadline, a rate limiter
  * and a response token into a test about who gets reminded.
  */
+/**
+ * A household's answer, in either shape.
+ *
+ * Pass `attendance` and the row is a **listed household's**: `PER_MEMBER`, no
+ * party size, one `rsvp_attendance` row per person, and the envelope's status
+ * derived from them exactly as the write path derives it. Leave it out and the
+ * row is an unlisted guest's: `PARTY_SIZE`, with a number.
+ *
+ * The distinction is not cosmetic. A listed household carrying a party size and
+ * no attendance rows cannot happen in production, and a test that staged one
+ * would be asserting against a state the product does not reach.
+ */
 export async function createRsvp(
   eventId: string,
   familyId: string,
   invitationId: string,
-  overrides: { status?: "YES" | "NO" | "MAYBE"; partySize?: number | null } = {},
+  overrides: {
+    status?: "YES" | "NO" | "MAYBE";
+    partySize?: number | null;
+    attendance?: { memberId: string; status: "YES" | "NO" | "MAYBE" }[];
+  } = {},
 ) {
+  const perMember = overrides.attendance;
+  const derived = perMember
+    ? (householdStatus({
+        shape: "PER_MEMBER",
+        attendance: perMember.map((a) => a.status),
+      }) ?? "NO")
+    : (overrides.status ?? "YES");
+
   const [rsvp] = await getDb()
     .insert(rsvps)
     .values({
       eventId,
       familyId,
       invitationId,
-      status: overrides.status ?? "YES",
-      partySize: overrides.partySize === undefined ? 2 : overrides.partySize,
+      status: overrides.status ?? derived,
+      answerShape: perMember ? "PER_MEMBER" : "PARTY_SIZE",
+      partySize: perMember
+        ? null
+        : overrides.partySize === undefined
+          ? 2
+          : overrides.partySize,
     })
     .returning();
+
+  if (perMember && perMember.length > 0) {
+    await getDb()
+      .insert(rsvpAttendance)
+      .values(
+        perMember.map((answer) => ({
+          eventId,
+          familyMemberId: answer.memberId,
+          rsvpId: rsvp.id,
+          status: answer.status,
+        })),
+      );
+  }
+
   return rsvp;
 }

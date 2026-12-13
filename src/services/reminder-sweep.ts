@@ -73,6 +73,14 @@ export type ReminderSkipReason =
    * household's yes no longer implies everybody in it is coming.
    */
   | "MEMBER_DECLINED"
+  /**
+   * This person has an address but no credential, so there is no link to send
+   * them. It means they joined the household after the invitation went out:
+   * credentials are issued on invite, and the host re-sending the invitation is
+   * what gives them one. Distinct from NO_EMAIL because the host's remedy is
+   * different — they need to re-send, not to go and ask for an address.
+   */
+  | "NO_CREDENTIAL"
   /** The host withdrew the household's invitation. */
   | "REVOKED";
 
@@ -299,7 +307,8 @@ async function recipientsFor(
         skipped.push({
           familyId: household.familyId,
           name: member.name,
-          reason: "NO_EMAIL",
+          email: normalise(email),
+          reason: "NO_CREDENTIAL",
         });
         continue;
       }
