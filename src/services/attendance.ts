@@ -152,6 +152,14 @@ export async function writeAttendance(
         status: answer.status,
         setAt: now,
         setByFamilyMemberId: writerId,
+        /*
+          The injected clock, not the column default. `created_at` defaulting
+          to the *database's* `now()` while `set_at` takes the app's would put
+          two clocks on one row, and with any skew between them a first answer
+          could read as set before it was created. One clock per row, and it is
+          the one the caller passed — see tests/api/rsvp-clock.test.ts.
+        */
+        createdAt: now,
       })),
     )
     /**
