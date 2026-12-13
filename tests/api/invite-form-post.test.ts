@@ -44,8 +44,11 @@ async function invited(overrides: Parameters<typeof createEvent>[1] = {}) {
   const family = await createFamily(guest.id, { name: "The Patels" });
   const asha = await createFamilyMember(family.id, { name: "Asha" });
   const ravi = await createFamilyMember(family.id, { name: "Ravi" });
-  const { token, responseToken } = await createInvitation(event.id, family.id);
-  return { event, family, asha, ravi, token, responseToken };
+  const { token, responseToken, memberLinks } = await createInvitation(
+    event.id,
+    family.id,
+  );
+  return { event, family, asha, ravi, token, responseToken, memberLinks };
 }
 
 /**
@@ -375,5 +378,50 @@ describe("what the page says after a post, with no client code to say it", () =>
       params: Promise.resolve({ token: responseToken }),
     });
     expect(renderToStaticMarkup(element)).toContain("Diwali at the Patels");
+  });
+});
+
+describe("answering for everyone in one post, with no client code", () => {
+  async function rowsFor(eventId: string, familyId: string) {
+    const [saved] = await getDb()
+      .select()
+      .from(rsvps)
+      .where(and(eq(rsvps.eventId, eventId), eq(rsvps.familyId, familyId)));
+    if (!saved) return [];
+    return getDb()
+      .select()
+      .from(rsvpAttendance)
+      .where(eq(rsvpAttendance.rsvpId, saved.id));
+  }
+
+  it("lets the main member say yes for every active member with the one button", async () => {
+    const { event, family, memberLinks } = await invited();
+    const main = memberLinks.find((m) => m.isPrimary)!;
+
+    const response = await postForm(main.responseToken, [["everyone", "YES"]]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain("sent=1");
+    const rows = await rowsFor(event.id, family.id);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r) => r.status === "YES")).toBe(true);
+  });
+
+  it("refuses an ordinary member who posts the same button, and writes nothing", async () => {
+    const { event, family, memberLinks } = await invited();
+    const other = memberLinks.find((m) => !m.isPrimary)!;
+
+    const response = await postForm(other.responseToken, [["everyone", "YES"]]);
+
+    expect(response.headers.get("location")).toContain(
+      "error=CANNOT_ANSWER_FOR_OTHERS",
+    );
+    expect(await rowsFor(event.id, family.id)).toHaveLength(0);
+  });
+
+  it("ignores an everyone value that is not an answer", async () => {
+    const { responseToken } = await invited();
+    const response = await postForm(responseToken, [["everyone", "PIZZA"]]);
+    expect(response.headers.get("location")).toContain("error=STATUS_REQUIRED");
   });
 });

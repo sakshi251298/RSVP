@@ -1,4 +1,7 @@
+import { getDb } from "@/db/client";
 import { submitRsvp } from "@/services/submit-rsvp";
+import { resolveResponseToken } from "@/services/rsvp-response";
+import { activeMemberIds } from "@/services/attendance";
 import { RSVP_STATUSES } from "@/db/schema";
 import { checkPublicWriteAsync } from "@/lib/rate-limit";
 import {
@@ -94,7 +97,7 @@ export async function POST(
    * main member who answers for one child and leaves the other alone has said
    * nothing about the second, and "nothing" is a missing row, not a status.
    */
-  const attendance = [...form.entries()]
+  const individually = [...form.entries()]
     .filter(([key]) => key.startsWith("attendance:"))
     .map(([key, value]) => ({
       memberId: key.slice("attendance:".length),
@@ -107,6 +110,29 @@ export async function POST(
       memberId: entry.memberId,
       status: entry.status as (typeof RSVP_STATUSES)[number],
     }));
+
+  /**
+   * "Say yes for everyone" — one submit button, so it works with scripting off.
+   *
+   * It wins over the individual rows: a guest who pressed *it* meant it. It is
+   * expanded here, to every active member of the credential holder's own
+   * household, and handed to the service as ordinary per-person answers — so
+   * who may answer for whom is still decided in exactly one place. An ordinary
+   * member posting it is refused there, not here, and nothing is written.
+   */
+  const everyone = field(form, "everyone");
+  let attendance = individually;
+  if ((RSVP_STATUSES as readonly string[]).includes(everyone)) {
+    const resolved = await resolveResponseToken(token);
+    if (resolved?.holder.kind === "MEMBER") {
+      attendance = (await activeMemberIds(getDb(), resolved.familyId)).map(
+        (memberId) => ({
+          memberId,
+          status: everyone as (typeof RSVP_STATUSES)[number],
+        }),
+      );
+    }
+  }
 
   const status = field(form, "status");
   const statusGiven = (RSVP_STATUSES as readonly string[]).includes(status);
