@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 
 /**
  * The response form.
@@ -103,6 +104,12 @@ const ERROR_FIELD: Record<string, "status" | "partySize" | "attendees"> = {
 
 type Choice = "YES" | "NO" | "MAYBE" | "";
 
+const BADGE_TONE = {
+  YES: "success",
+  NO: "destructive",
+  MAYBE: "warning",
+} as const;
+
 /**
  * The three answers, in the household's voice and in one person's.
  *
@@ -121,6 +128,12 @@ const PERSON_CHOICES: { value: Exclude<Choice, "">; label: string }[] = [
   { value: "NO", label: "Not coming" },
   { value: "MAYBE", label: "Maybe" },
 ];
+
+const PERSON_LABEL: Record<Exclude<Choice, "">, string> = {
+  YES: "Coming",
+  NO: "Not coming",
+  MAYBE: "Maybe",
+};
 
 /** Keep the name rows and the party size in step as the guest changes either. */
 function resize(names: string[], size: number, known: string[]): string[] {
@@ -249,6 +262,18 @@ export function RsvpForm({
         ? members
         : members.filter((m) => m.memberId === viewer?.memberId);
 
+  /**
+   * The people this form is *not* asking about — shown, never editable. For a
+   * member answering only for themselves that is everybody else, and the page
+   * says why in a sentence rather than rendering controls the server refuses.
+   */
+  const shownOnly: MemberRow[] =
+    answerShape !== "PER_MEMBER" || viewer?.isPrimary
+      ? []
+      : members.filter((m) => m.memberId !== viewer?.memberId);
+  const mainMember = members.find((m) => m.isPrimary);
+  const answeredCount = members.filter((m) => m.status !== null).length;
+
   const [answers, setAnswers] = useState<Record<string, Choice>>(() =>
     Object.fromEntries(asked.map((m) => [m.memberId, m.status ?? ""])),
   );
@@ -332,6 +357,54 @@ export function RsvpForm({
     >
       <h2 className="text-lg font-semibold">Your response</h2>
 
+      {perMember && answeredCount > 0 ? (
+        /*
+          The normal case a day after invitations go out: some answered, some
+          have not. Said once, in words, above the people it is about.
+        */
+        <p className="mt-2 text-sm text-muted-foreground">
+          {answeredCount === members.length
+            ? "Everyone in your household has answered."
+            : `${answeredCount} of ${members.length} have answered.`}{" "}
+          Each person&apos;s latest answer is the one that counts.
+        </p>
+      ) : null}
+
+      {perMember && viewer?.isPrimary && asked.length > 1 ? (
+        /*
+          One tap, not four. A submit button with a name and a value, so it is
+          a plain POST like everything else here; the handler expands it to the
+          household. It is deliberately not disabled while sending — a disabled
+          submitter is dropped from the post, and this one carries the answer.
+        */
+        <div className="mt-5">
+          {/*
+            The form's default button. Pressing Enter on a radio submits with
+            the *first* submit button in the document, and without this that
+            would be the one below — a guest tabbing through the rows and
+            pressing Enter would say yes for the whole household. This one
+            carries no name, so it posts exactly what is on screen.
+          */}
+          <button
+            type="submit"
+            tabIndex={-1}
+            aria-hidden="true"
+            className="sr-only"
+          />
+          <Button
+            type="submit"
+            name="everyone"
+            value="YES"
+            className="w-full text-base"
+          >
+            {`Yes, all ${asked.length} of us are coming`}
+          </Button>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Or answer for each person below.
+          </p>
+        </div>
+      ) : null}
+
       {/*
         A `fieldset` is for a group of controls that needs one name; its
         `legend` is that name. The three single-field questions below used to be
@@ -388,6 +461,40 @@ export function RsvpForm({
           aria={fieldAria("status", "status-help")}
         />
       )}
+
+      {shownOnly.length > 0 ? (
+        <section aria-labelledby="others-heading" className="mt-6">
+          <h3 id="others-heading" className="font-medium">
+            Everyone else in your household
+          </h3>
+          <p id="others-why" className="mt-1 text-sm text-muted-foreground">
+            {mainMember
+              ? `Only ${mainMember.name} can answer for everyone. `
+              : "Only the first person in your household can answer for everyone. "}
+            You can set your own answer above — theirs they set themselves, from
+            their own link.
+          </p>
+          <ul className="mt-2 flex list-none flex-col gap-2 p-0">
+            {shownOnly.map((member) => (
+              <li
+                key={member.memberId}
+                className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted px-3 py-2"
+              >
+                <span className="font-medium">{member.name}</span>
+                {member.status ? (
+                  <Badge variant={BADGE_TONE[member.status]}>
+                    {PERSON_LABEL[member.status]}
+                  </Badge>
+                ) : (
+                  <span className="text-sm text-muted-foreground">
+                    Not answered yet
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {askHouseholdName ? (
         <div className="mt-6">
