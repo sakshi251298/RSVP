@@ -341,14 +341,24 @@ describe("members", () => {
 });
 
 /** An RSVP from this household that names these people. */
-async function answered(familyId: string, attendeeNames: string[], ip: string) {
+/**
+ * The household answers an event, person by person — which is what makes its
+ * members referenced, and so retired rather than deleted when one is removed.
+ */
+async function answered(
+  familyId: string,
+  members: { id: string }[],
+  ip: string,
+) {
   const other = await createUser();
   const event = await createEvent(other.id);
   const { responseToken } = await createInvitation(event.id, familyId);
   const { status } = await callJson(submitRsvp, {
     url: `/api/v1/public/invitations/${responseToken}/rsvp`,
     params: { token: responseToken },
-    json: { status: "YES", partySize: attendeeNames.length, attendeeNames },
+    json: {
+      attendance: members.map((m) => ({ memberId: m.id, status: "YES" })),
+    },
     ip,
   });
   expect(status).toBeLessThan(300);
@@ -382,7 +392,7 @@ describe("removing a member", () => {
     const host = await createUser();
     const family = await createFamily(host.id, { name: "The Patels" });
     const member = await createFamilyMember(family.id, { name: "Asha Patel" });
-    await answered(family.id, ["Asha Patel"], "203.0.113.41");
+    await answered(family.id, [member], "203.0.113.41");
 
     const to = await redirectOf(() =>
       as(host.token, () =>
