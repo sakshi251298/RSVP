@@ -146,6 +146,7 @@ const STATUS_WORDS: Record<StatusFilter, string> = {
   NO: "Not coming",
   MAYBE: "Maybe",
   PENDING: "No answer yet",
+  PARTIAL: "Partly answered",
 };
 
 /**
@@ -154,13 +155,57 @@ const STATUS_WORDS: Record<StatusFilter, string> = {
  */
 const STATUS_VARIANTS: Record<
   StatusFilter,
-  "success" | "destructive" | "warning" | "muted"
+  "success" | "destructive" | "warning" | "muted" | "outline"
 > = {
   YES: "success",
   NO: "destructive",
   MAYBE: "warning",
   PENDING: "muted",
+  PARTIAL: "outline",
 };
+
+/** One person's state. Silence is spelled out, never left as a blank. */
+const MEMBER_WORDS = {
+  YES: "Coming",
+  NO: "Not coming",
+  MAYBE: "Maybe",
+  PENDING: "Not yet answered",
+} as const;
+
+function people(n: number): string {
+  return `${n} ${n === 1 ? "person" : "people"}`;
+}
+
+/** The household's people, each with their own state. */
+function Members({ row }: { row: HouseholdRow }) {
+  return (
+    <ul
+      className="grid gap-1"
+      aria-label={`People in ${row.householdName}`}
+    >
+      {row.members.map((m) => {
+        const key = m.status ?? "PENDING";
+        return (
+          <li
+            key={m.memberId}
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"
+          >
+            <span className="font-medium">{m.name}</span>
+            <Badge variant={STATUS_VARIANTS[key]}>{MEMBER_WORDS[key]}</Badge>
+            {m.isPrimary ? (
+              <span className="text-xs text-muted-foreground">Main member</span>
+            ) : null}
+            {m.retired ? (
+              <span className="text-xs text-muted-foreground">
+                Removed from household
+              </span>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 function Household({ row, timezone }: { row: HouseholdRow; timezone: string }) {
   const status: StatusFilter = row.status ?? "PENDING";
@@ -169,19 +214,64 @@ function Household({ row, timezone }: { row: HouseholdRow; timezone: string }) {
     <Card className="mb-3 gap-2 p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-base font-semibold">{row.householdName}</h3>
-        <Badge variant={STATUS_VARIANTS[status]}>{STATUS_WORDS[status]}</Badge>
+        <span className="flex flex-wrap items-center gap-1.5">
+          {row.completion === "UNLISTED" ? (
+            <Badge variant="outline">Via the general link</Badge>
+          ) : null}
+          {row.completion === "PARTIAL" ? (
+            <Badge variant={STATUS_VARIANTS.PARTIAL}>
+              {STATUS_WORDS.PARTIAL}
+            </Badge>
+          ) : null}
+          <Badge variant={STATUS_VARIANTS[status]}>{STATUS_WORDS[status]}</Badge>
+        </span>
       </div>
 
-      {/* People, named as people — never printed next to a household count. */}
-      {row.partySize === null ? null : (
-        <Field label="Party size">
-          {row.partySize} {row.partySize === 1 ? "person" : "people"}
-        </Field>
+      {row.completion === "UNLISTED" ? (
+        /*
+          An unlisted guest has no members to list: they said how many they
+          bring, and the row says so in those words rather than leaving a gap
+          where the people would be.
+        */
+        <>
+          {row.partySize === null ? null : (
+            <Field label="Party">
+              Party of {people(row.partySize)} (typed by the guest)
+            </Field>
+          )}
+          {row.attendeeNames.length > 0 ? (
+            <Field label="Named by the guest">
+              {row.attendeeNames.join(", ")}
+            </Field>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <p className="text-sm font-medium">
+            {row.answeredMembers} of {people(row.totalMembers)} have answered
+          </p>
+          <Members row={row} />
+          {row.status === null ? null : (
+            <ul className="flex flex-wrap gap-2 text-sm">
+              <li>
+                <span className="text-muted-foreground">Coming</span>{" "}
+                <span className="font-semibold tabular-nums">
+                  {people(row.confirmed)}
+                </span>
+              </li>
+              <li>
+                <span className="text-muted-foreground">Maybe</span>{" "}
+                <span className="font-semibold tabular-nums">
+                  {people(row.tentative)}
+                </span>
+              </li>
+            </ul>
+          )}
+          {row.unanswered.length > 0 ? (
+            <Field label="Still to hear from">{row.unanswered.join(", ")}</Field>
+          ) : null}
+        </>
       )}
-
-      {row.attendeeNames.length > 0 ? (
-        <Field label="Guests">{row.attendeeNames.join(", ")}</Field>
-      ) : null}
 
       {row.message ? (
         <p className="text-sm whitespace-pre-wrap">
@@ -294,7 +384,7 @@ export default async function DashboardPage({
     );
   }
 
-  const { event, households, summary, filter } = result.value;
+  const { event, households, summary, awaiting, filter } = result.value;
   const exportHref = `/api/v1/events/${event.id}/dashboard?format=csv`;
   const invited = summary.households.invited;
   const nobodyInvited = invited === 0;
@@ -365,7 +455,7 @@ export default async function DashboardPage({
         <p className="mt-1 text-sm text-muted-foreground">
           People, not households. This is the figure to give a caterer.
         </p>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
           <PeopleStat
             label="Confirmed"
             value={summary.attendees.confirmed}
@@ -376,6 +466,11 @@ export default async function DashboardPage({
             label="Tentative"
             value={summary.attendees.tentative}
             note="From maybe answers. Never added into confirmed."
+          />
+          <PeopleStat
+            label="Not yet answered"
+            value={awaiting.people}
+            note={awaiting.people === 0 ? "Everybody listed has answered." : `In ${awaiting.households === 1 ? "1 household" : `${awaiting.households} households`}${awaiting.partlyAnswered > 0 ? `, ${awaiting.partlyAnswered} of them partly answered` : ""}. In neither figure above.`}
           />
         </div>
 
@@ -487,6 +582,7 @@ export default async function DashboardPage({
             <option value="MAYBE">Maybe</option>
             <option value="NO">Not coming</option>
             <option value="PENDING">No answer yet</option>
+            <option value="PARTIAL">Partly answered</option>
           </select>
           <div className="flex gap-2">
             <Button type="submit" className="flex-1">

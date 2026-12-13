@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { deriveToken } from "@/lib/tokens";
 import { invitations } from "@/db/schema";
+import { removeMember } from "@/services/families";
 import { callJson, callRoute } from "../helpers/call";
 import {
   createUser,
@@ -564,13 +565,13 @@ describe("the host dashboard", () => {
     const csv = await response.text();
     const lines = csv.trim().split("\n");
     /*
-      "Party size" was one column because a household had one number. It no
-      longer does — these Patels are two coming and one unsure — and either
-      figure printed alone is a wrong number in a caterer's hand, so the two
-      are two columns named for what they are.
+      Coming and Maybe are two columns because a household can be two people
+      coming and one unsure (KAN-44). KAN-46 replaced the flat "Guests" list
+      with "Members", which carries each person's own state, and added who is
+      still to answer — a list of names cannot say who has not replied.
     */
     expect(lines[0]).toBe(
-      "Household,Status,Coming,Maybe,Guests,Message,Last updated",
+      "Household,Kind,Status,Answered,Coming,Maybe,Members,Not yet answered,Message,Last updated",
     );
     // One line per household, the unanswered one included.
     expect(lines).toHaveLength(3);
@@ -578,12 +579,13 @@ describe("the host dashboard", () => {
     const patelLine = lines.find((l) => l.includes("The Patels"))!;
     // Commas and quotes inside a field survive, so a spreadsheet reads the
     // same columns the host saw.
-    expect(patelLine).toContain('"Asha, Ravi, Mira"');
+    expect(patelLine).toContain("Asha: YES; Ravi: YES; Mira: MAYBE");
     expect(patelLine).toContain('"Said ""yes"", with a comma"');
-    expect(patelLine).toContain(",YES,2,1,");
+    expect(patelLine).toContain(",Listed,YES,3 of 3,2,1,");
 
     const novakLine = lines.find((l) => l.includes("The Novaks"))!;
-    expect(novakLine).toContain("PENDING");
+    expect(novakLine).toContain(",PENDING,0 of 1,,,");
+    expect(novakLine).toContain("The Novaks (one): not yet answered");
 
     // A stranger gets nothing, in this format too.
     const stranger = await createUser();
@@ -593,5 +595,200 @@ describe("the host dashboard", () => {
       token: stranger.token,
     });
     expect(refused.status).toBe(404);
+  });
+});
+
+/**
+ * KAN-46: the host's real question is "who have I not heard from", and since
+ * KAN-44 the page can answer it by person. Every figure here is read from the
+ * rows that exist now; there is nothing stored to keep in step.
+ */
+describe("the host dashboard, by person", () => {
+  it("lists every member of a household with their own state, unanswered ones included", async () => {
+    const { host, event } = await hostWithEvent();
+    const patels = await invitedHousehold(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+      "Mira",
+      "Dev",
+    ]);
+    const [asha, ravi, mira] = patels.members;
+    await respond(patels.responseToken, {
+      attendance: [
+        { memberId: asha.id, status: "YES" },
+        { memberId: ravi.id, status: "NO" },
+        { memberId: mira.id, status: "MAYBE" },
+      ],
+    });
+
+    const { body } = await dashboard(event.id, host.token);
+    const row = body.households[0];
+
+    expect(row.members.map((m: any) => [m.name, m.status])).toEqual([
+      ["Asha", "YES"],
+      ["Ravi", "NO"],
+      ["Mira", "MAYBE"],
+      ["Dev", null],
+    ]);
+    expect(row.members[0].isPrimary).toBe(true);
+    expect(row.unanswered).toEqual(["Dev"]);
+    expect(row.completion).toBe("PARTIAL");
+    expect(row.answeredMembers).toBe(3);
+    expect(row.totalMembers).toBe(4);
+  });
+
+  it("tells a silent household, a partly answered one and a fully answered one apart", async () => {
+    const { host, event } = await hostWithEvent();
+    await invitedHousehold(event.id, "The Novaks", ["Jana", "Petr"]);
+    const partly = await invitedHousehold(event.id, "The Patels", ["Asha", "Ravi"]);
+    const whole = await invitedHousehold(event.id, "The Okonkwos", ["Ada", "Chidi"]);
+    await respond(partly.responseToken, {
+      attendance: [{ memberId: partly.members[0].id, status: "YES" }],
+    });
+    await respond(whole.responseToken, allSay(whole.members, "NO"));
+
+    const { body } = await dashboard(event.id, host.token);
+    const byName = Object.fromEntries(
+      body.households.map((h: any) => [h.householdName, h]),
+    );
+    expect(byName["The Novaks"].completion).toBe("NONE");
+    expect(byName["The Novaks"].unanswered).toEqual(["Jana", "Petr"]);
+    expect(byName["The Patels"].completion).toBe("PARTIAL");
+    expect(byName["The Okonkwos"].completion).toBe("ALL");
+    expect(byName["The Okonkwos"].unanswered).toEqual([]);
+  });
+
+  it("counts the people still to hear from, apart from the households", async () => {
+    const { host, event } = await hostWithEvent();
+    await invitedHousehold(event.id, "The Novaks", ["Jana", "Petr"]);
+    const partly = await invitedHousehold(event.id, "The Patels", ["Asha", "Ravi", "Mira"]);
+    await respond(partly.responseToken, {
+      attendance: [{ memberId: partly.members[0].id, status: "YES" }],
+    });
+
+    const { body } = await dashboard(event.id, host.token);
+    // Two Novaks and two Patels, in two households — different numbers, said
+    // separately.
+    expect(body.awaiting).toEqual({ people: 4, households: 2, partlyAnswered: 1 });
+    // Narrowing the view does not change it.
+    const narrowed = await dashboard(event.id, host.token, "?q=novak");
+    expect(narrowed.body.awaiting).toEqual({ people: 4, households: 2, partlyAnswered: 1 });
+  });
+
+  it("does not wait on a retired member who never answered, and still shows one who did", async () => {
+    const { host, event } = await hostWithEvent();
+    const patels = await invitedHousehold(event.id, "The Patels", ["Asha", "Ravi", "Mira"]);
+    const [asha, ravi, mira] = patels.members;
+    await respond(patels.responseToken, {
+      attendance: [
+        { memberId: asha.id, status: "YES" },
+        { memberId: ravi.id, status: "YES" },
+      ],
+    });
+    // Ravi is counted, so he is retired rather than deleted; Mira never
+    // answered and is simply removed from the list.
+    const retired = await removeMember(patels.family.id, ravi.id, patels.owner.id);
+    expect(retired.ok).toBe(true);
+    await removeMember(patels.family.id, mira.id, patels.owner.id);
+
+    const { body } = await dashboard(event.id, host.token);
+    const row = body.households[0];
+    expect(row.members.map((m: any) => [m.name, m.status, m.retired])).toEqual([
+      ["Asha", "YES", false],
+      ["Ravi", "YES", true],
+    ]);
+    expect(row.unanswered).toEqual([]);
+    expect(row.completion).toBe("ALL");
+    expect(row.confirmed).toBe(2);
+  });
+
+  it("gives an unlisted guest no members and a typed party size, labelled as such", async () => {
+    const { host, event } = await hostWithEvent();
+    const generalLink = deriveToken(
+      "event-general",
+      event.id,
+      event.generalLinkTokenVersion,
+    );
+    await respond(
+      generalLink,
+      { status: "YES", partySize: 3, householdName: "The Okonkwos" },
+      "198.51.100.42",
+    );
+
+    const { body } = await dashboard(event.id, host.token);
+    const row = body.households[0];
+    expect(row.members).toEqual([]);
+    expect(row.completion).toBe("UNLISTED");
+    expect(row.unanswered).toEqual([]);
+    expect(row.partySize).toBe(3);
+    // An unlisted household is nobody the host is waiting on.
+    expect(body.awaiting).toEqual({ people: 0, households: 0, partlyAnswered: 0 });
+  });
+
+  it("filters to the households that are partly answered", async () => {
+    const { host, event } = await hostWithEvent();
+    await invitedHousehold(event.id, "The Novaks", ["Jana", "Petr"]);
+    const partly = await invitedHousehold(event.id, "The Patels", ["Asha", "Ravi"]);
+    const whole = await invitedHousehold(event.id, "The Okonkwos", ["Ada"]);
+    await respond(partly.responseToken, {
+      attendance: [{ memberId: partly.members[0].id, status: "YES" }],
+    });
+    await respond(whole.responseToken, allSay(whole.members, "YES"));
+
+    const only = await dashboard(event.id, host.token, "?status=PARTIAL");
+    expect(only.status).toBe(200);
+    expect(only.body.households.map((h: any) => h.householdName)).toEqual([
+      "The Patels",
+    ]);
+    // Combined with another value it is a union, so the host can ask for
+    // everybody they are still waiting on.
+    const waiting = await dashboard(event.id, host.token, "?status=PENDING,PARTIAL");
+    expect(waiting.body.households.map((h: any) => h.householdName)).toEqual([
+      "The Novaks",
+      "The Patels",
+    ]);
+  });
+
+  it("finds a household by the name of a member who has not answered", async () => {
+    const { host, event } = await hostWithEvent();
+    await invitedHousehold(event.id, "The Novaks", ["Jana", "Petr"]);
+    const { body } = await dashboard(event.id, host.token, "?q=petr");
+    expect(body.households.map((h: any) => h.householdName)).toEqual(["The Novaks"]);
+  });
+
+  it("exports each member's own state, and who is still to answer", async () => {
+    const { host, event } = await hostWithEvent();
+    const patels = await invitedHousehold(event.id, "The Patels", ["Asha", "Ravi", "Mira"]);
+    await respond(patels.responseToken, {
+      attendance: [
+        { memberId: patels.members[0].id, status: "YES" },
+        { memberId: patels.members[1].id, status: "NO" },
+      ],
+    });
+    const generalLink = deriveToken("event-general", event.id, event.generalLinkTokenVersion);
+    await respond(
+      generalLink,
+      { status: "MAYBE", partySize: 2, householdName: "The Okonkwos" },
+      "198.51.100.43",
+    );
+
+    const response = await callRoute(GET, {
+      url: `/api/v1/events/${event.id}/dashboard?format=csv`,
+      params: { id: event.id },
+      token: host.token,
+    });
+    const lines = (await response.text()).trim().split("\n");
+    expect(lines[0]).toBe(
+      "Household,Kind,Status,Answered,Coming,Maybe,Members,Not yet answered,Message,Last updated",
+    );
+    const patelLine = lines.find((l) => l.includes("The Patels"))!;
+    expect(patelLine).toContain("Asha: YES; Ravi: NO; Mira: not yet answered");
+    expect(patelLine).toContain(",Listed,YES,2 of 3,1,0,");
+    expect(patelLine).toContain(",Mira,");
+
+    const guestLine = lines.find((l) => l.includes("The Okonkwos"))!;
+    expect(guestLine).toContain(",Unlisted,MAYBE,");
+    // Typed, and said to be: a party size, not a list of named people.
+    expect(guestLine).toContain("party of 2 (typed by the guest)");
   });
 });
