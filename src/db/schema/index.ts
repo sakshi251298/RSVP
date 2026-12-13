@@ -6,5 +6,6 @@ export * from "./events";
 export * from "./invitations";
 export * from "./rsvps";
 export * from "./rsvp-attendees";
+export * from "./rsvp-attendance";
 export * from "./rsvp-tokens";
 export * from "./event-reminders";
