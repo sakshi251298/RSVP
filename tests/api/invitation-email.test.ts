@@ -11,12 +11,19 @@ import { outbox } from "../setup";
 /**
  * Inviting a household tells everyone in it.
  *
- * The rule these tests exist to hold down: one invitation produces two kinds of
- * message, because only the owner may answer. The owner receives the response
- * credential; every other member receives the view-only invitation link. A
- * non-owner's message carrying a response token would hand every member the
- * power to overwrite the others' answer — so the assertions here are on the
- * message *bodies*, not merely on who was written to.
+ * The rule these tests exist to hold down, restated by KAN-44: one invitation
+ * produces one message per member, and each carries that member's **own**
+ * response credential. Nobody is sent a link that only reads.
+ *
+ * It used to be two kinds of message, because only the owner could answer. That
+ * was the defect. A household is a list of relatives, not of accounts, so when
+ * a host builds households for their guests `families.owner_id` is the host:
+ * the credential went to the person throwing the party and the guests could
+ * not answer their own invitation.
+ *
+ * What a message must still never carry is *somebody else's* credential, and
+ * only the main member's may reach the household — so the assertions here are
+ * on the message *bodies*, not merely on who was written to.
  */
 
 const eventPayload = {
@@ -85,69 +92,51 @@ describe("family fan-out — one invitation, every member hears", () => {
     expect(outbox.to("ravi@example.test")).toHaveLength(1);
   });
 
-  it("sends the owner the response link and every other member the view link", async () => {
+  it("sends every member their own response link", async () => {
     const { user, event } = await host();
     const family = await familyOf(user, "The Patels", [
-      // The owner listed their own account address among the members.
-      { name: "Meera", email: user.email },
+      { name: "Meera", email: "meera@example.test" },
       { name: "Asha", email: "asha@example.test" },
     ]);
 
     const { body } = await invite(user, event.id, family.id);
 
-    const ownerMessage = outbox.to(user.email)[0];
-    expect(ownerMessage.text).toContain(body.responseToken);
+    const linkFor = (email: string) =>
+      body.memberLinks.find((l: { email: string }) => l.email === email)
+        .responseToken;
 
-    const memberMessage = outbox.to("asha@example.test")[0];
-    expect(memberMessage.text).toContain(body.invitationToken);
+    expect(outbox.to("meera@example.test")[0].text).toContain(
+      linkFor("meera@example.test"),
+    );
+    expect(outbox.to("asha@example.test")[0].text).toContain(
+      linkFor("asha@example.test"),
+    );
   });
 
-  it("never puts a response token in a non-owner's message", async () => {
+  it("never puts one member's credential in another member's message", async () => {
     const { user, event } = await host();
     const family = await familyOf(user, "The Patels", [
-      { name: "Meera", email: user.email },
+      { name: "Meera", email: "meera@example.test" },
       { name: "Asha", email: "asha@example.test" },
       { name: "Ravi", email: "ravi@example.test" },
     ]);
 
     const { body } = await invite(user, event.id, family.id);
 
-    // The assertion is on the body, not the recipient list: a message that
-    // merely went to the right address but carried the wrong link would hand a
-    // member the power to overwrite the household's answer.
-    for (const message of outbox.sent.filter((m) => m.to !== user.email)) {
-      expect(message.text).not.toContain(body.responseToken);
+    /*
+      The assertion is on the body, not the recipient list: a message that went
+      to the right address carrying the wrong link would let one relative
+      answer in another's name — and Meera's, as the main member's, would let
+      them answer for the whole household.
+    */
+    for (const link of body.memberLinks) {
+      for (const message of outbox.sent.filter((m) => m.to !== link.email)) {
+        expect(message.text).not.toContain(link.responseToken);
+      }
     }
   });
 
-  it("gives a member no way to answer with what their message contains", async () => {
-    const { user, event } = await host();
-    const family = await familyOf(user, "The Patels", [
-      { name: "Meera", email: user.email },
-      { name: "Asha", email: "asha@example.test" },
-    ]);
-
-    await invite(user, event.id, family.id);
-
-    // Take every token-shaped string out of the member's message and try each
-    // one against the write endpoint. String comparison proves the response
-    // token is absent; this proves nothing else in the body answers either.
-    const tokens = tokensIn(outbox.to("asha@example.test")[0].text);
-    expect(tokens.length).toBeGreaterThan(0);
-
-    for (const token of tokens) {
-      const { status } = await callJson(submitRsvp, {
-        url: `/api/v1/public/invitations/${token}/rsvp`,
-        params: { token },
-        json: { status: "YES", partySize: 2 },
-        ip: "203.0.113.41",
-      });
-      // 403: the link is real and shows the invitation, but cannot answer.
-      expect(status).toBe(403);
-    }
-  });
-
-  it("sends the owner the response link even when they are not a listed member", async () => {
+  it("sends the household's owner nothing at all", async () => {
     const { user, event } = await host();
     const family = await familyOf(user, "The Patels", [
       { name: "Asha", email: "asha@example.test" },
@@ -155,15 +144,87 @@ describe("family fan-out — one invitation, every member hears", () => {
 
     const { body } = await invite(user, event.id, family.id);
 
-    // A household is a list of relatives, not of accounts. If the owner's own
-    // address were only sent to when they happened to list themselves, nobody
-    // would hold the credential that answers.
-    const ownerMessage = outbox.to(user.email)[0];
-    expect(ownerMessage).toBeDefined();
-    expect(ownerMessage.text).toContain(body.responseToken);
-    expect(outbox.to("asha@example.test")[0].text).not.toContain(
-      body.responseToken,
+    // The owner of a household a host built *is* the host. Mailing them the
+    // credential was the defect; mailing them anything at all is now a bug.
+    expect(outbox.to(user.email)).toHaveLength(0);
+    expect(body.delivery.responseLinksSentTo).toEqual(["asha@example.test"]);
+  });
+
+  /**
+   * Everything a member's message offers to open, tried against the write
+   * endpoint. String comparison proves the *other* members' credentials are
+   * absent; this proves nothing in the body reaches past its holder either.
+   */
+  it("gives a member no way to answer for anybody but themselves", async () => {
+    const { user, event } = await host();
+    const family = await familyOf(user, "The Patels", [
+      { name: "Meera", email: "meera@example.test" },
+      { name: "Asha", email: "asha@example.test" },
+    ]);
+
+    const { body } = await invite(user, event.id, family.id);
+    const meera = body.memberLinks.find(
+      (l: { email: string }) => l.email === "meera@example.test",
     );
+
+    const tokens = tokensIn(outbox.to("asha@example.test")[0].text);
+    expect(tokens.length).toBeGreaterThan(0);
+
+    for (const token of tokens) {
+      const { status, body: refused } = await callJson(submitRsvp, {
+        url: `/api/v1/public/invitations/${token}/rsvp`,
+        params: { token },
+        json: {
+          attendance: [{ memberId: meera.memberId, status: "YES" }],
+        },
+        ip: "203.0.113.41",
+      });
+      // 403 either way: a household's view link cannot answer at all, and
+      // Asha's own credential cannot answer in Meera's name.
+      expect(status).toBe(403);
+      expect(
+        ["VIEW_LINK_CANNOT_SUBMIT", "CANNOT_ANSWER_FOR_OTHERS"],
+      ).toContain(refused.error.code);
+    }
+
+    // And what it *can* do: answer for Asha.
+    const asha = body.memberLinks.find(
+      (l: { email: string }) => l.email === "asha@example.test",
+    );
+    const { status } = await callJson(submitRsvp, {
+      url: `/api/v1/public/invitations/${asha.responseToken}/rsvp`,
+      params: { token: asha.responseToken },
+      json: { status: "YES" },
+      ip: "203.0.113.43",
+    });
+    expect(status).toBe(200);
+  });
+
+  it("gives a member added later a credential on the next send", async () => {
+    const { user, event } = await host();
+    const family = await familyOf(user, "The Patels", [
+      { name: "Asha", email: "asha@example.test" },
+    ]);
+    await invite(user, event.id, family.id);
+
+    await callJson(addMember, {
+      url: `/api/v1/families/${family.id}/members`,
+      params: { id: family.id },
+      json: { name: "Ravi", email: "ravi@example.test" },
+      token: user.token,
+    });
+    outbox.clear();
+
+    const { body } = await invite(user, event.id, family.id);
+
+    // Credentials are issued on invite, so a relative added after the first
+    // send gets theirs when the host sends again — and Asha's does not rotate,
+    // or the link already in her inbox would stop working.
+    expect(body.memberLinks.map((l: { email: string }) => l.email)).toEqual([
+      "asha@example.test",
+      "ravi@example.test",
+    ]);
+    expect(outbox.to("ravi@example.test")).toHaveLength(1);
   });
 
   it("skips members with no email address and reports them to the host", async () => {
@@ -186,34 +247,40 @@ describe("family fan-out — one invitation, every member hears", () => {
       ["Nina", "NO_EMAIL"],
       ["Kiran", "NO_EMAIL"],
     ]);
-    expect(outbox.sent.map((m) => m.to)).toEqual(
-      expect.arrayContaining(["asha@example.test"]),
-    );
-    expect(outbox.sent).toHaveLength(2); // Asha, plus the owner.
+    expect(outbox.sent.map((m) => m.to)).toEqual(["asha@example.test"]);
+    // One message, to the one member who can be reached. Nina and Kiran are
+    // reported; nothing goes to the owner in their place.
+    expect(outbox.sent).toHaveLength(1);
   });
 
-  it("tells the host who was emailed and which address answers", async () => {
+  it("tells the host who was emailed and how far each link reaches", async () => {
     const { user, event } = await host();
     const family = await familyOf(user, "The Patels", [
-      { name: "Meera", email: user.email },
+      { name: "Meera", email: "meera@example.test" },
       { name: "Asha", email: "asha@example.test" },
       { name: "Nina" },
     ]);
 
     const { body } = await invite(user, event.id, family.id);
 
-    expect(body.delivery.responseLinkSentTo).toBe(user.email);
+    // A list, not one address: there is no longer a single person who answers
+    // for the household.
+    expect(body.delivery.responseLinksSentTo).toEqual([
+      "meera@example.test",
+      "asha@example.test",
+    ]);
     const emailed = body.delivery.emailed.map(
       (e: { email: string; link: string }) => [e.email, e.link],
     );
     expect(emailed).toEqual([
-      [user.email, "RESPONSE"],
-      ["asha@example.test", "INVITATION"],
+      ["meera@example.test", "RESPONSE_HOUSEHOLD"],
+      ["asha@example.test", "RESPONSE_SELF"],
     ]);
-    // Exactly one recipient may hold the credential that answers.
+    // Exactly one recipient's link reaches the whole household — Meera's, the
+    // main member's. Everybody else answers for themselves.
     expect(
       body.delivery.emailed.filter(
-        (e: { link: string }) => e.link === "RESPONSE",
+        (e: { link: string }) => e.link === "RESPONSE_HOUSEHOLD",
       ),
     ).toHaveLength(1);
     expect(body.delivery.skipped).toHaveLength(1);
@@ -235,8 +302,13 @@ describe("family fan-out — one invitation, every member hears", () => {
     expect(second.status).toBe(200);
     expect(outbox.to("asha@example.test")).toHaveLength(1);
     expect(second.body.invitationToken).toBe(first.body.invitationToken);
+    // Asha's own credential does not rotate either: the message she already
+    // has, and the one she just got, open the same answer.
+    expect(second.body.memberLinks[0].responseToken).toBe(
+      first.body.memberLinks[0].responseToken,
+    );
     expect(outbox.to("asha@example.test")[0].text).toContain(
-      first.body.invitationToken,
+      first.body.memberLinks[0].responseToken,
     );
   });
 
