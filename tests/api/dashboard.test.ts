@@ -66,19 +66,33 @@ async function hostWithEvent() {
   return { host, event };
 }
 
+/**
+ * A listed household with named people in it.
+ *
+ * Every listed household has at least one member now: a household with nobody
+ * in it has nobody to invite, nobody to count and nobody to hold a credential,
+ * so the default is one person named after the household.
+ */
 async function invitedHousehold(
   eventId: string,
   name: string,
-  memberNames: string[] = [],
+  memberNames: string[] = [`${name} (one)`],
 ) {
   const owner = await createUser();
   const family = await createFamily(owner.id, { name });
+  const members = [];
   for (const memberName of memberNames) {
-    await createFamilyMember(family.id, { name: memberName });
+    members.push(await createFamilyMember(family.id, { name: memberName }));
   }
   const invitation = await createInvitation(eventId, family.id);
-  return { owner, family, ...invitation };
+  return { owner, family, members, ...invitation };
 }
+
+/** Everybody in the household says the same thing, in one submission. */
+const allSay = (
+  members: { id: string }[],
+  status: "YES" | "NO" | "MAYBE",
+) => ({ attendance: members.map((m) => ({ memberId: m.id, status })) });
 
 describe("the host dashboard", () => {
   it("lists one row per household, including those yet to answer", async () => {
@@ -92,9 +106,7 @@ describe("the host dashboard", () => {
     await invitedHousehold(event.id, "The Okonkwos", ["Ada", "Chidi"]);
 
     await respond(patels.responseToken, {
-      status: "YES",
-      partySize: 4,
-      attendeeNames: ["Asha", "Ravi", "Mira", "Dev"],
+      ...allSay(patels.members, "YES"),
       message: "Bringing dessert.",
     });
 
@@ -108,8 +120,22 @@ describe("the host dashboard", () => {
       (h: any) => h.householdName === "The Patels",
     );
     expect(answered.status).toBe("YES");
-    expect(answered.partySize).toBe(4);
+    expect(answered.answerShape).toBe("PER_MEMBER");
+    // The headcount is the people, not a number the household declared, so the
+    // stored party size stays null and the host reads `confirmed` instead.
+    expect(answered.partySize).toBeNull();
+    expect(answered.confirmed).toBe(4);
+    expect(answered.tentative).toBe(0);
     expect(answered.attendeeNames).toEqual(["Asha", "Ravi", "Mira", "Dev"]);
+    // And who said what, which is the thing the old single status hid.
+    expect(
+      answered.attendance.map((a: any) => [a.name, a.status, a.isPrimary]),
+    ).toEqual([
+      ["Asha", "YES", true],
+      ["Ravi", "YES", false],
+      ["Mira", "YES", false],
+      ["Dev", "YES", false],
+    ]);
     expect(answered.message).toBe("Bringing dessert.");
     expect(answered.respondedAt).not.toBeNull();
 
@@ -122,16 +148,28 @@ describe("the host dashboard", () => {
 
   it("reports household counts and attendee counts as separate figures", async () => {
     const { host, event } = await hostWithEvent();
-    const yes = await invitedHousehold(event.id, "The Patels");
-    const alsoYes = await invitedHousehold(event.id, "The Okonkwos");
-    const maybe = await invitedHousehold(event.id, "The Lindqvists");
-    const no = await invitedHousehold(event.id, "The Aguilars");
+    const yes = await invitedHousehold(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+      "Mira",
+      "Dev",
+    ]);
+    const alsoYes = await invitedHousehold(event.id, "The Okonkwos", [
+      "Ada",
+      "Chidi",
+    ]);
+    const maybe = await invitedHousehold(event.id, "The Lindqvists", [
+      "Elsa",
+      "Astrid",
+      "Nils",
+    ]);
+    const no = await invitedHousehold(event.id, "The Aguilars", ["Rosa"]);
     await invitedHousehold(event.id, "The Novaks"); // never answers
 
-    await respond(yes.responseToken, { status: "YES", partySize: 4 });
-    await respond(alsoYes.responseToken, { status: "YES", partySize: 2 });
-    await respond(maybe.responseToken, { status: "MAYBE", partySize: 3 });
-    await respond(no.responseToken, { status: "NO", partySize: 0 });
+    await respond(yes.responseToken, allSay(yes.members, "YES"));
+    await respond(alsoYes.responseToken, allSay(alsoYes.members, "YES"));
+    await respond(maybe.responseToken, allSay(maybe.members, "MAYBE"));
+    await respond(no.responseToken, allSay(no.members, "NO"));
 
     const { body } = await dashboard(event.id, host.token);
 
@@ -147,7 +185,9 @@ describe("the host dashboard", () => {
 
     // People — a household of four counts four, not one and not five. The two
     // yes households are 4 + 2 = 6 confirmed; the maybe household is 3
-    // tentative and is NOT folded into the confirmed figure.
+    // tentative and is NOT folded into the confirmed figure. These are counted
+    // from the people themselves now rather than from a number each household
+    // declared, which is what makes the next test possible at all.
     expect(body.summary.attendees).toEqual({
       confirmed: 6,
       tentative: 3,
@@ -160,17 +200,94 @@ describe("the host dashboard", () => {
   });
 
   /**
+   * The household that is part coming and part unsure, which the old model
+   * could not express at all: one status per household forced Elsa's yes and
+   * Astrid's maybe into a single word, and whichever word won was wrong for
+   * somebody. Two chairs to lay and one to keep in mind, from one household.
+   */
+  it("counts a part-confirmed household in both figures without double-counting it", async () => {
+    const { host, event } = await hostWithEvent();
+    const lindqvists = await invitedHousehold(event.id, "The Lindqvists", [
+      "Elsa",
+      "Astrid",
+      "Nils",
+    ]);
+    const [elsa, astrid, nils] = lindqvists.members;
+
+    await respond(lindqvists.responseToken, {
+      attendance: [
+        { memberId: elsa.id, status: "YES" },
+        { memberId: astrid.id, status: "MAYBE" },
+        { memberId: nils.id, status: "NO" },
+      ],
+    });
+
+    const { body } = await dashboard(event.id, host.token);
+
+    expect(body.summary.attendees).toEqual({ confirmed: 1, tentative: 1 });
+    // One household, counted once, and in the bucket its strongest answer puts
+    // it: a household with anybody coming is a household that is coming.
+    expect(body.summary.households).toMatchObject({
+      invited: 1,
+      responded: 1,
+      yes: 1,
+      maybe: 0,
+      no: 0,
+    });
+
+    const row = body.households[0];
+    expect(row.confirmed).toBe(1);
+    expect(row.tentative).toBe(1);
+    // Nils is not on the list of who is coming, but he is on the list of who
+    // answered — a declining member is not a missing one.
+    expect(row.attendeeNames).toEqual(["Elsa", "Astrid"]);
+    expect(row.attendance).toHaveLength(3);
+  });
+
+  it("shows a member who has not answered as unanswered, beside those who have", async () => {
+    const { host, event } = await hostWithEvent();
+    const household = await invitedHousehold(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+    ]);
+    const [asha] = household.members;
+
+    await respond(household.responseToken, {
+      attendance: [{ memberId: asha.id, status: "YES" }],
+    });
+
+    const { body } = await dashboard(event.id, host.token);
+    const row = body.households[0];
+
+    expect(row.attendance.map((a: any) => [a.name, a.status])).toEqual([
+      ["Asha", "YES"],
+    ]);
+    // Ravi has no row, which is not the same as a no: the household reads YES
+    // for one confirmed person, and the host can see that one of two answered.
+    expect(row.confirmed).toBe(1);
+    expect(row.status).toBe("YES");
+  });
+
+  /**
    * The single most important behaviour on this screen, and the reason the
    * headcount is derived rather than stored. A counter would need decrementing
    * here; nothing is decremented, because nothing was ever incremented.
    */
   it("drops a household from the confirmed headcount when it switches YES to NO", async () => {
     const { host, event } = await hostWithEvent();
-    const switching = await invitedHousehold(event.id, "The Patels");
-    const staying = await invitedHousehold(event.id, "The Okonkwos");
+    const switching = await invitedHousehold(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+      "Mira",
+      "Dev",
+    ]);
+    const staying = await invitedHousehold(event.id, "The Okonkwos", [
+      "Ada",
+      "Chidi",
+    ]);
 
-    await respond(switching.responseToken, { status: "YES", partySize: 4 });
-    await respond(staying.responseToken, { status: "YES", partySize: 2 });
+    await respond(switching.responseToken, allSay(switching.members, "YES"));
+    await respond(staying.responseToken, allSay(staying.members, "YES"));
 
     const before = await dashboard(event.id, host.token);
     expect(before.body.summary.attendees.confirmed).toBe(6);
@@ -178,7 +295,7 @@ describe("the host dashboard", () => {
 
     // The same household answers again. One household, one answer: the old one
     // is replaced, not added to.
-    await respond(switching.responseToken, { status: "NO", partySize: 0 });
+    await respond(switching.responseToken, allSay(switching.members, "NO"));
 
     const after = await dashboard(event.id, host.token);
     expect(after.body.summary.attendees.confirmed).toBe(2);
@@ -197,30 +314,55 @@ describe("the host dashboard", () => {
     ).toBe("NO");
   });
 
-  it("follows a party-size edit on the next read", async () => {
+  it("follows a change of mind, person by person, on the next read", async () => {
     const { host, event } = await hostWithEvent();
-    const household = await invitedHousehold(event.id, "The Patels");
+    const household = await invitedHousehold(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+      "Mira",
+      "Dev",
+      "Zubin",
+    ]);
+    const members = household.members;
+    const confirmed = async () =>
+      (await dashboard(event.id, host.token)).body.summary.attendees;
 
-    await respond(household.responseToken, { status: "YES", partySize: 5 });
-    expect((await dashboard(event.id, host.token)).body.summary.attendees.confirmed).toBe(5);
+    await respond(household.responseToken, allSay(members, "YES"));
+    expect((await confirmed()).confirmed).toBe(5);
 
-    await respond(household.responseToken, { status: "YES", partySize: 2 });
-    expect((await dashboard(event.id, host.token)).body.summary.attendees.confirmed).toBe(2);
+    // Three of the five drop out. The figure falls by exactly three, because
+    // it is counted from the people and not adjusted by anybody.
+    await respond(household.responseToken, {
+      attendance: members
+        .slice(2)
+        .map((m) => ({ memberId: m.id, status: "NO" as const })),
+    });
+    expect((await confirmed()).confirmed).toBe(2);
 
-    // And YES -> MAYBE moves the people from confirmed to tentative, rather
+    // And YES -> MAYBE moves those two from confirmed to tentative, rather
     // than counting them in both.
-    await respond(household.responseToken, { status: "MAYBE", partySize: 2 });
-    const { body } = await dashboard(event.id, host.token);
-    expect(body.summary.attendees).toEqual({ confirmed: 0, tentative: 2 });
+    await respond(household.responseToken, {
+      attendance: members
+        .slice(0, 2)
+        .map((m) => ({ memberId: m.id, status: "MAYBE" as const })),
+    });
+    expect(await confirmed()).toEqual({ confirmed: 0, tentative: 2 });
   });
 
   it("stops counting a household whose invitation was withdrawn", async () => {
     const { host, event } = await hostWithEvent();
-    const invited = await invitedHousehold(event.id, "The Patels");
-    const withdrawn = await invitedHousehold(event.id, "The Okonkwos");
+    const invited = await invitedHousehold(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+      "Mira",
+    ]);
+    const withdrawn = await invitedHousehold(event.id, "The Okonkwos", [
+      "Ada",
+      "Chidi",
+    ]);
 
-    await respond(invited.responseToken, { status: "YES", partySize: 3 });
-    await respond(withdrawn.responseToken, { status: "YES", partySize: 2 });
+    await respond(invited.responseToken, allSay(invited.members, "YES"));
+    await respond(withdrawn.responseToken, allSay(withdrawn.members, "YES"));
     expect((await dashboard(event.id, host.token)).body.summary.attendees.confirmed).toBe(5);
 
     // The host-facing revoke endpoint is not built yet (it belongs to the
@@ -240,7 +382,7 @@ describe("the host dashboard", () => {
   it("refuses to show one host's dashboard to another host", async () => {
     const { host, event } = await hostWithEvent();
     const household = await invitedHousehold(event.id, "The Patels");
-    await respond(household.responseToken, { status: "YES", partySize: 4 });
+    await respond(household.responseToken, allSay(household.members, "YES"));
 
     const stranger = await createUser();
     const refused = await dashboard(event.id, stranger.token);
@@ -263,8 +405,8 @@ describe("the host dashboard", () => {
     const no = await invitedHousehold(event.id, "The Okonkwos");
     await invitedHousehold(event.id, "The Novaks");
 
-    await respond(yes.responseToken, { status: "YES", partySize: 4 });
-    await respond(no.responseToken, { status: "NO", partySize: 0 });
+    await respond(yes.responseToken, allSay(yes.members, "YES"));
+    await respond(no.responseToken, allSay(no.members, "NO"));
 
     const onlyYes = await dashboard(event.id, host.token, "?status=YES");
     expect(onlyYes.body.households.map((h: any) => h.householdName)).toEqual([
@@ -280,7 +422,7 @@ describe("the host dashboard", () => {
     expect(either.body.households).toHaveLength(2);
 
     // The caterer's number must not move because the host narrowed the view.
-    expect(onlyYes.body.summary.attendees.confirmed).toBe(4);
+    expect(onlyYes.body.summary.attendees.confirmed).toBe(1);
     expect(onlyYes.body.summary.households.invited).toBe(3);
     // What the filter did produce is reported separately.
     expect(onlyYes.body.filter).toEqual({
@@ -292,22 +434,19 @@ describe("the host dashboard", () => {
 
   it("searches households by name, guest name and message", async () => {
     const { host, event } = await hostWithEvent();
-    const patels = await invitedHousehold(event.id, "The Patels");
-    const okonkwos = await invitedHousehold(event.id, "The Okonkwos");
-    const novaks = await invitedHousehold(event.id, "The Novaks");
+    const patels = await invitedHousehold(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+    ]);
+    const okonkwos = await invitedHousehold(event.id, "The Okonkwos", ["Ada"]);
+    const novaks = await invitedHousehold(event.id, "The Novaks", ["Jana"]);
 
-    await respond(patels.responseToken, {
-      status: "YES",
-      partySize: 2,
-      attendeeNames: ["Asha", "Ravi"],
-    });
+    await respond(patels.responseToken, allSay(patels.members, "YES"));
     await respond(okonkwos.responseToken, {
-      status: "YES",
-      partySize: 1,
-      attendeeNames: ["Ada"],
+      ...allSay(okonkwos.members, "YES"),
       message: "Bringing a highchair.",
     });
-    await respond(novaks.responseToken, { status: "NO", partySize: 0 });
+    await respond(novaks.responseToken, allSay(novaks.members, "NO"));
 
     const byHousehold = await dashboard(event.id, host.token, "?q=patel");
     expect(byHousehold.body.households.map((h: any) => h.householdName)).toEqual([
@@ -315,6 +454,8 @@ describe("the host dashboard", () => {
     ]);
 
     // A guest name the host half-remembers, in a household named differently.
+    // The names searched are the household's own members now, which is why
+    // this works before anybody has typed anything.
     const byGuest = await dashboard(event.id, host.token, "?q=ada");
     expect(byGuest.body.households.map((h: any) => h.householdName)).toEqual([
       "The Okonkwos",
@@ -326,7 +467,8 @@ describe("the host dashboard", () => {
     const nothing = await dashboard(event.id, host.token, "?q=zzzz");
     expect(nothing.body.households).toHaveLength(0);
     expect(nothing.body.filter.matchedHouseholds).toBe(0);
-    // Still three invited households and one person confirmed per yes answer.
+    // Still three invited households, and three people confirmed: two Patels
+    // and one Okonkwo.
     expect(nothing.body.summary.households.invited).toBe(3);
     expect(nothing.body.summary.attendees.confirmed).toBe(3);
   });
@@ -349,8 +491,11 @@ describe("the host dashboard", () => {
 
   it("counts a household that arrived through the general link", async () => {
     const { host, event } = await hostWithEvent();
-    const invited = await invitedHousehold(event.id, "The Patels");
-    await respond(invited.responseToken, { status: "YES", partySize: 2 });
+    const invited = await invitedHousehold(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+    ]);
+    await respond(invited.responseToken, allSay(invited.members, "YES"));
 
     // Nobody listed these people: they opened the event's public link and
     // answered. They are a household like any other on this screen.
@@ -377,17 +522,32 @@ describe("the host dashboard", () => {
     const adHoc = body.households.find((h: any) => h.isAdHoc);
     expect(adHoc.householdName).toContain("Okonkwo");
     expect(adHoc.attendeeNames).toEqual(["Ada", "Chidi", "Ngozi"]);
+    // The two shapes sit side by side on one screen, each saying which it is:
+    // the guest's row is a number, the Patels' row is people.
+    expect(adHoc.answerShape).toBe("PARTY_SIZE");
+    expect(adHoc.partySize).toBe(3);
+    expect(adHoc.attendance).toEqual([]);
+    const listed = body.households.find((h: any) => !h.isAdHoc);
+    expect(listed.answerShape).toBe("PER_MEMBER");
+    expect(listed.partySize).toBeNull();
   });
 
   it("exports the guest list as CSV", async () => {
     const { host, event } = await hostWithEvent();
-    const patels = await invitedHousehold(event.id, "The Patels");
+    const patels = await invitedHousehold(event.id, "The Patels", [
+      "Asha",
+      "Ravi",
+      "Mira",
+    ]);
     await invitedHousehold(event.id, "The Novaks");
+    const [asha, ravi, mira] = patels.members;
 
     await respond(patels.responseToken, {
-      status: "YES",
-      partySize: 2,
-      attendeeNames: ["Asha", "Ravi"],
+      attendance: [
+        { memberId: asha.id, status: "YES" },
+        { memberId: ravi.id, status: "YES" },
+        { memberId: mira.id, status: "MAYBE" },
+      ],
       message: 'Said "yes", with a comma',
     });
 
@@ -403,8 +563,14 @@ describe("the host dashboard", () => {
 
     const csv = await response.text();
     const lines = csv.trim().split("\n");
+    /*
+      "Party size" was one column because a household had one number. It no
+      longer does — these Patels are two coming and one unsure — and either
+      figure printed alone is a wrong number in a caterer's hand, so the two
+      are two columns named for what they are.
+    */
     expect(lines[0]).toBe(
-      "Household,Status,Party size,Guests,Message,Last updated",
+      "Household,Status,Coming,Maybe,Guests,Message,Last updated",
     );
     // One line per household, the unanswered one included.
     expect(lines).toHaveLength(3);
@@ -412,9 +578,9 @@ describe("the host dashboard", () => {
     const patelLine = lines.find((l) => l.includes("The Patels"))!;
     // Commas and quotes inside a field survive, so a spreadsheet reads the
     // same columns the host saw.
-    expect(patelLine).toContain('"Asha, Ravi"');
+    expect(patelLine).toContain('"Asha, Ravi, Mira"');
     expect(patelLine).toContain('"Said ""yes"", with a comma"');
-    expect(patelLine).toContain(",YES,2,");
+    expect(patelLine).toContain(",YES,2,1,");
 
     const novakLine = lines.find((l) => l.includes("The Novaks"))!;
     expect(novakLine).toContain("PENDING");

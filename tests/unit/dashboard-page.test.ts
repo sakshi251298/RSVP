@@ -7,6 +7,7 @@ import {
   createUser,
   createSession,
   createFamily,
+  createFamilyMember,
   createEvent,
   createInvitation,
 } from "../helpers/factories";
@@ -100,30 +101,53 @@ function readable(html: string): string {
     .trim();
 }
 
-async function household(eventId: string, name: string) {
+async function household(
+  eventId: string,
+  name: string,
+  memberNames: string[] = [`${name} (one)`],
+) {
   const owner = await createUser();
   const family = await createFamily(owner.id, { name });
-  return createInvitation(eventId, family.id);
+  const members = [];
+  for (const memberName of memberNames) {
+    members.push(await createFamilyMember(family.id, { name: memberName }));
+  }
+  return { members, ...(await createInvitation(eventId, family.id)) };
 }
+
+/** One submission in which everybody in the household says the same thing. */
+const allSay = (
+  members: { id: string }[],
+  status: "YES" | "NO" | "MAYBE",
+) => ({ attendance: members.map((m) => ({ memberId: m.id, status })) });
 
 async function scenario() {
   const host = await createUser();
   const event = await createEvent(host.id, { title: "Diwali at the Patels" });
 
-  const patels = await household(event.id, "The Patels");
-  const okonkwos = await household(event.id, "The Okonkwos");
-  const lindqvists = await household(event.id, "The Lindqvists");
+  const patels = await household(event.id, "The Patels", [
+    "Asha",
+    "Ravi",
+    "Mira",
+    "Dev",
+  ]);
+  const okonkwos = await household(event.id, "The Okonkwos", ["Ada", "Chidi"]);
+  const lindqvists = await household(event.id, "The Lindqvists", [
+    "Elsa",
+    "Astrid",
+    "Nils",
+  ]);
   await household(event.id, "The Novaks"); // silent
 
   await respond(patels.responseToken, {
-    status: "YES",
-    partySize: 4,
-    attendeeNames: ["Asha", "Ravi", "Mira", "Dev"],
+    ...allSay(patels.members, "YES"),
     message: "Bringing dessert.",
   });
-  await respond(okonkwos.responseToken, { status: "NO", partySize: 0 });
-  await respond(lindqvists.responseToken, { status: "MAYBE", partySize: 3 });
+  await respond(okonkwos.responseToken, allSay(okonkwos.members, "NO"));
+  await respond(lindqvists.responseToken, allSay(lindqvists.members, "MAYBE"));
 
+  // The same figures as before, counted from people rather than declared:
+  // 4 confirmed, 3 tentative, 3 of 4 households answered.
   return { host, event, patels };
 }
 
