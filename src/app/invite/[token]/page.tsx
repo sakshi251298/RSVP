@@ -392,9 +392,20 @@ export default async function InvitePage({
         is now what an answer is: a household of four is four states, and a
         single word for the household would hide the one that changed.
       */}
-      {answered.length > 0 ? (
+      {/*
+        Not when the form below already lists every person with their answer:
+        saying it twice would put the same names on screen in two places that
+        could drift. It is what a view link, a closed event and a cancelled
+        event show instead, which is where nobody can answer.
+      */}
+      {answered.length > 0 && !(open && mayAnswer) ? (
         <Note>
-          <span className="block font-medium">Answers so far</span>
+          <span className="block font-medium">
+            Answers so far
+            {unanswered.length > 0
+              ? ` — ${answered.length} of ${invitation.members.length} have answered`
+              : ""}
+          </span>
           <ul className="mt-2 flex list-none flex-col gap-1 p-0">
             {answered.map((member) => (
               <li
@@ -416,11 +427,6 @@ export default async function InvitePage({
           {unanswered.length > 0 ? (
             <span className="mt-2 block text-muted-foreground">
               Not yet answered: {unanswered.map((m) => m.name).join(", ")}.
-            </span>
-          ) : null}
-          {open ? (
-            <span className="mt-2 block text-muted-foreground">
-              Each person&apos;s latest answer is the one that counts.
             </span>
           ) : null}
         </Note>

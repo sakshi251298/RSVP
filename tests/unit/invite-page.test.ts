@@ -153,6 +153,90 @@ describe("the invitation page", () => {
     }
   });
 
+  /**
+   * KAN-45. A member who can answer only for themselves still sees the people
+   * they live with and what each has said — and is told, in a sentence, why
+   * the other rows are not theirs to change, rather than meeting dead controls.
+   */
+  it("shows an ordinary member the whole household, with only their own row editable, and says why", async () => {
+    const { family, linkFor, responseToken } = await invitedHousehold();
+    const rows = await listMemberRows(family.id);
+    const main = rows.find((m) => m.isPrimary)!;
+    const other = rows.find((m) => !m.isPrimary)!;
+
+    await submitRsvp({
+      token: responseToken,
+      attendance: [{ memberId: main.id, status: "YES" }],
+    });
+
+    const html = await render(linkFor(other.id)!);
+
+    expect(html).toContain(`attendance:${other.id}`);
+    expect(html).not.toContain(`attendance:${main.id}`);
+    // The main member is shown, with the answer they gave.
+    expect(html).toContain(main.name);
+    expect(html).toMatch(new RegExp(`${main.name}[\\s\\S]{0,400}Coming`));
+    // And the page says who can change what, in words.
+    expect(html).toContain(`Only ${main.name} can answer for everyone`);
+    expect(html.toLowerCase()).toContain("your own answer");
+  });
+
+  it("shows a partly answered household as such, to the people in it", async () => {
+    const { family, linkFor, responseToken } = await invitedHousehold();
+    const rows = await listMemberRows(family.id);
+    const main = rows.find((m) => m.isPrimary)!;
+    const other = rows.find((m) => !m.isPrimary)!;
+
+    await submitRsvp({
+      token: responseToken,
+      attendance: [{ memberId: main.id, status: "YES" }],
+    });
+
+    for (const token of [responseToken, linkFor(other.id)!]) {
+      const html = await render(token);
+      expect(html).toContain("1 of 2 have answered");
+    }
+    // Nobody having answered is not "0 of 2 have answered" noise.
+    const fresh = await invitedHousehold();
+    expect(await render(fresh.responseToken)).not.toContain("have answered");
+  });
+
+  /**
+   * "Accept for all four" is one tap, not four — and it is a submit button, so
+   * it works with scripting off.
+   */
+  it("gives the main member one control that answers for everyone", async () => {
+    const { responseToken, linkFor, family } = await invitedHousehold();
+    const html = await render(responseToken);
+    const buttons = html.match(/<button[^>]*>/g) ?? [];
+    expect(
+      buttons.some((b) => b.includes('name="everyone"') && b.includes('value="YES"')),
+    ).toBe(true);
+    // Enter on a radio submits with the first submit button. That must not be
+    // the one that says yes for the whole household.
+    expect(buttons[0]).not.toContain('name="everyone"');
+
+    const other = (await listMemberRows(family.id)).find((m) => !m.isPrimary)!;
+    expect(await render(linkFor(other.id)!)).not.toContain('name="everyone"');
+  });
+
+  it("does not make a listed household's form look like the general link's", async () => {
+    const { responseToken } = await invitedHousehold();
+    const listed = await render(responseToken);
+    expect(listed).not.toContain('name="partySize"');
+    expect(listed).not.toContain('name="status"');
+    expect(listed).not.toContain('name="householdName"');
+
+    const host = await createUser();
+    const event = await createEvent(host.id, { title: "Block party" });
+    const general = await render(
+      deriveToken("event-general", event.id, event.generalLinkTokenVersion),
+    );
+    expect(general).toContain('name="partySize"');
+    expect(general).not.toContain("attendance:");
+    expect(general).not.toContain('name="everyone"');
+  });
+
   it("takes a message for the host", async () => {
     const html = await render((await invitedHousehold()).responseToken);
     expect(html.toLowerCase()).toContain("message");

@@ -118,6 +118,24 @@ export async function authorizeAttendance(
 }
 
 /**
+ * Every active member of a household, oldest first. What "everyone" means when
+ * the main member answers for the whole household in one action.
+ */
+export async function activeMemberIds(
+  executor: Executor,
+  familyId: string,
+): Promise<string[]> {
+  const rows = await executor
+    .select({ id: familyMembers.id })
+    .from(familyMembers)
+    .where(
+      and(eq(familyMembers.familyId, familyId), eq(familyMembers.isActive, true)),
+    )
+    .orderBy(asc(familyMembers.createdAt), asc(familyMembers.id));
+  return rows.map((r) => r.id);
+}
+
+/**
  * Write the answers and bring the household's envelope into line with them.
  *
  * Runs inside the caller's transaction — `submitRsvp` owns the boundary — so

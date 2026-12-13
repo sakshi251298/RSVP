@@ -21,6 +21,7 @@ import {
   VERIFICATION_TTL_MS,
   issueVerification,
 } from "@/services/email-verification";
+import { submitRsvp } from "@/services/submit-rsvp";
 import { POST as SUBMIT } from "@/app/api/v1/public/invitations/[token]/rsvp/route";
 import { callJson } from "../helpers/call";
 import { auditMarkup, describeViolations } from "../helpers/axe";
@@ -315,6 +316,94 @@ describe("the public invitation page meets WCAG 2.2 AA (automated)", () => {
       "invitation page, answer saved",
       await invite(responseToken, { sent: "1" }),
     );
+  });
+
+  /*
+    KAN-45: the states a household is actually in a day after invitations go
+    out — some of us answered, some have not — seen by each kind of holder.
+  */
+  describe("per-person answers", () => {
+    async function partlyAnswered() {
+      const h = await invitedHousehold();
+      await submitRsvp({
+        token: h.responseToken,
+        attendance: [{ memberId: h.asha.id, status: "YES" }],
+      });
+      return h;
+    }
+
+    it("is clean for the main member, partly answered, with the one-tap control", async () => {
+      const { responseToken } = await partlyAnswered();
+      await expectNoViolations(
+        "invitation page, main member, partly answered",
+        await invite(responseToken),
+      );
+    });
+
+    it("is clean for an ordinary member, who sees the rest and why they cannot set them", async () => {
+      const { ravi, linkFor } = await partlyAnswered();
+      await expectNoViolations(
+        "invitation page, ordinary member, partly answered",
+        await invite(linkFor(ravi.id)!),
+      );
+    });
+
+    it("is clean for an ordinary member before anybody has answered", async () => {
+      const { ravi, linkFor } = await invitedHousehold();
+      await expectNoViolations(
+        "invitation page, ordinary member, nobody answered",
+        await invite(linkFor(ravi.id)!),
+      );
+    });
+
+    it("is clean for an ordinary member on the saved confirmation", async () => {
+      const { ravi, linkFor } = await partlyAnswered();
+      await expectNoViolations(
+        "invitation page, ordinary member, saved",
+        await invite(linkFor(ravi.id)!, { sent: "1" }),
+      );
+    });
+
+    it("is clean for an ordinary member refused for answering for others", async () => {
+      const { ravi, linkFor } = await partlyAnswered();
+      await expectNoViolations(
+        "invitation page, ordinary member, refused",
+        await invite(linkFor(ravi.id)!, { error: "CANNOT_ANSWER_FOR_OTHERS" }),
+      );
+    });
+
+    it("is clean on the view-only link when only some have answered", async () => {
+      const { token } = await partlyAnswered();
+      await expectNoViolations(
+        "invitation page, view link, partly answered",
+        await invite(token),
+      );
+    });
+
+    it("is clean when everyone has answered", async () => {
+      const { ravi, asha, responseToken, linkFor } = await invitedHousehold();
+      await submitRsvp({
+        token: responseToken,
+        attendance: [
+          { memberId: asha.id, status: "YES" },
+          { memberId: ravi.id, status: "MAYBE" },
+        ],
+      });
+      await expectNoViolations(
+        "invitation page, everyone answered",
+        await invite(linkFor(ravi.id)!),
+      );
+    });
+
+    it("is clean for a member once the deadline has passed", async () => {
+      const { ravi, linkFor } = await invitedHousehold({
+        rsvpDeadline: new Date("2020-01-01T00:00:00Z"),
+      });
+      await expectNoViolations(
+        "invitation page, member, deadline passed",
+        await invite(linkFor(ravi.id)!),
+      );
+    });
   });
 
   it("is clean when the event is cancelled", async () => {
