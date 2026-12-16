@@ -12,5 +12,10 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
-    tmpfs:
-      - /var/lib/postgresql/data
+    # A named volume, so accounts, events and invitations survive a restart.
+    # "docker compose down -v" is the deliberate way to start from empty.
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+volumes:
+  db-data:
